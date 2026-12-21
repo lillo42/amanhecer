@@ -18,7 +18,7 @@
         };
 
         # Define the .NET SDK version you want to use
-        dotnetSdk = pkgs.dotnetCorePackages.sdk_10_0-bin;
+        dotnetSdk = pkgs.dotnetCorePackages.sdk_11_0-bin;
       in
       {
         devShells.default = pkgs.mkShell {

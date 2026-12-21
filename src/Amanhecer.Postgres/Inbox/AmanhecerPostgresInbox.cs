@@ -23,6 +23,11 @@ namespace Amanhecer.Postgres.Inbox;
 /// </summary>
 /// <param name="configuration">The configuration of the inbox, including the connection
 /// string, schema and table.</param>
+/// <remarks>
+/// The inbox table must already exist in the configured schema. It should define a
+/// unique constraint on <c>(subscription_name, message_id)</c> for deduplication and an
+/// index on <c>at</c> so the cleanup batch deletes remain efficient.
+/// </remarks>
 public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration configuration)
     : AmanhecerRdsInbox(configuration)
 {
@@ -40,7 +45,7 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
     /// <param name="connection">The connection the command is executed on.</param>
     /// <param name="message">The consumed message being recorded.</param>
     /// <returns>The command that inserts the inbox entry.</returns>
-    protected override DbCommand CreateCommand(DbConnection connection, Message message)
+    protected override DbCommand CreateInsertCommand(DbConnection connection, Message message)
     {
         if (connection is not NpgsqlConnection npgsqlConnection)
         {
@@ -49,7 +54,7 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
                 $"'{connection.GetType().Name}'. Ensure the inbox is used with a transaction " +
                 "begun by its transaction manager.");
         }
-        
+
         var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
 
         var command = npgsqlConnection.CreateCommand();
@@ -78,6 +83,32 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
     }
 
     /// <summary>
+    /// Creates the PostgreSQL delete command that removes processed inbox entries older
+    /// than <paramref name="before"/>, limited to <paramref name="batchSize"/> entries.
+    /// </summary>
+    /// <param name="connection">The connection the command is executed on.</param>
+    /// <param name="before">The instant before which entries become eligible for deletion.</param>
+    /// <param name="batchSize">The maximum number of entries to remove in this command.</param>
+    /// <returns>The command that deletes the inbox entries.</returns>
+    protected override DbCommand CreateDeleteCommand(DbConnection connection, DateTimeOffset before, int batchSize)
+    {
+        if (connection is not NpgsqlConnection npgsqlConnection)
+        {
+            throw new InvalidOperationException(
+                $"The connection must be an '{nameof(NpgsqlConnection)}', but got " +
+                $"'{connection.GetType().Name}'. Ensure the inbox is used with a transaction " +
+                "begun by its transaction manager.");
+        }
+
+        var command = npgsqlConnection.CreateCommand();
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Before", Value = before });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@BatchSize", Value = batchSize });
+        command.CommandText = string.Format(Delete, GetSchema(), GetTable());
+
+        return command;
+    }
+
+    /// <summary>
     /// Determines whether the exception thrown by the insert represents a duplicate inbox
     /// entry: a PostgreSQL <see cref="PostgresException"/> with SQLSTATE 23505
     /// (unique_violation) on the inbox table's unique constraint.
@@ -90,10 +121,24 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
     }
 
     private const string SimpleInsert =
-        "INSERT INTO \"{0}\".\"{1}\"(\"message_id\", \"subscription_name\", \"at\") VALUES (@MessageId, @SubscriptionName, @At);";
+        """
+        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at") VALUES (@MessageId, @SubscriptionName, @At);
+        """;
 
     private const string FullInsert =
-        "INSERT INTO \"{0}\".\"{1}\"(\"message_id\", \"subscription_name\", \"at\", \"payload\") VALUES (@MessageId, @SubscriptionName, @At, @Payload);";
+        """
+        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at", "payload") VALUES (@MessageId, @SubscriptionName, @At, @Payload);
+        """;
+
+    private const string Delete =
+        """
+        DELETE FROM "{0}"."{1}"
+            WHERE ctid IN (
+                SELECT ctid FROM "{0}"."{1}"
+                    WHERE "at" < @Before
+                    LIMIT @BatchSize
+            );
+        """;
 
     private string GetSchema() => Configuration.Schema ?? "public";
 

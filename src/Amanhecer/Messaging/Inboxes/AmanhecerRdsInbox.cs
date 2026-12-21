@@ -26,40 +26,10 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
     InboxConfiguration IInbox.Configuration => Configuration;
 
 
-#if NETSTANDARD || NETFRAMEWORK
     /// <inheritdoc cref="IInbox.StoreAsync"/>
-    public ValueTask<InboxStoreResponse> StoreAsync(Message message, ITransaction transaction,
-        CancellationToken cancellationToken
-            = default)
-    {
-        if (transaction is not AmanhecerRdsTransaction rdsTransaction)
-        {
-            throw new ArgumentException(
-                $"The transaction must be an '{nameof(AmanhecerRdsTransaction)}', but got " +
-                $"'{transaction.GetType().Name}'. Ensure the inbox is used with a transaction " +
-                "begun by its transaction manager.",
-                nameof(transaction));
-        }
-
-        try
-        {
-            using var command = CreateCommand(rdsTransaction.Connection, message);
-            command.CommandTimeout = Configuration.CommandTimeout;
-            command.Transaction = rdsTransaction.Transaction;
-
-            var affected = command.ExecuteNonQuery();
-            var response = affected == 0 ? InboxStoreResponse.AlreadyProcess : InboxStoreResponse.Inserted;
-
-            return new ValueTask<InboxStoreResponse>(response);
-        }
-        catch (Exception e) when(IsDuplicated(e))
-        {
-            return new ValueTask<InboxStoreResponse>(InboxStoreResponse.AlreadyProcess);
-        }
-    }
-#else
-    /// <inheritdoc cref="IInbox.StoreAsync"/>
-    public async ValueTask<InboxStoreResponse> StoreAsync(Message message, ITransaction transaction,
+    public async ValueTask<InboxStoreResponse> StoreAsync(
+        Message message,
+        ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
         if (transaction is not AmanhecerRdsTransaction rdsTransaction)
@@ -73,7 +43,11 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
 
         try
         {
-            await using var command = CreateCommand(rdsTransaction.Connection, message);
+#if NETFRAMEWORK || NETSTANDARD
+            using var command = CreateInsertCommand(rdsTransaction.Connection, message);
+#else
+            await using var command = CreateInsertCommand(rdsTransaction.Connection, message);
+#endif
             command.CommandTimeout = Configuration.CommandTimeout;
             command.Transaction = rdsTransaction.Transaction;
 
@@ -86,7 +60,37 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
             return InboxStoreResponse.AlreadyProcess;
         }
     }
+
+    /// <inheritdoc cref="IInbox.DeleteAsync(DateTimeOffset, int, ITransaction, CancellationToken)"/>
+    public async ValueTask DeleteAsync(
+        DateTimeOffset before,
+        int batchSize,
+        ITransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        if (transaction is not AmanhecerRdsTransaction rdsTransaction)
+        {
+            throw new ArgumentException(
+                $"The transaction must be an '{nameof(AmanhecerRdsTransaction)}', but got " +
+                $"'{transaction.GetType().Name}'. Ensure the inbox is used with a transaction " +
+                "begun by its transaction manager.",
+                nameof(transaction));
+        }
+
+#if NETFRAMEWORK || NETSTANDARD
+        using var command = CreateDeleteCommand(rdsTransaction.Connection, before, batchSize);
+#else
+        await using var command = CreateDeleteCommand(rdsTransaction.Connection, before, batchSize);
 #endif
+        command.CommandTimeout = Configuration.CommandTimeout;
+        command.Transaction = rdsTransaction.Transaction;
+
+        var affected = await command.ExecuteNonQueryAsync(cancellationToken);
+        if (affected == 0)
+        {
+            // TODO: add debug log
+        }
+    }
 
     /// <summary>
     /// Creates the command that inserts the message id into the inbox table, bound to the
@@ -95,7 +99,18 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
     /// <param name="connection">The connection the command is executed on.</param>
     /// <param name="message">The consumed message being recorded.</param>
     /// <returns>The command that inserts the inbox entry.</returns>
-    protected abstract DbCommand CreateCommand(DbConnection connection, Message message);
+    protected abstract DbCommand CreateInsertCommand(DbConnection connection, Message message);
+
+    /// <summary>
+    /// Creates the command that deletes processed inbox entries older than
+    /// <paramref name="before"/>, limited to <paramref name="batchSize"/> entries, bound
+    /// to the given connection.
+    /// </summary>
+    /// <param name="connection">The connection the command is executed on.</param>
+    /// <param name="before">The instant before which entries become eligible for deletion.</param>
+    /// <param name="batchSize">The maximum number of entries to remove in this command.</param>
+    /// <returns>The command that deletes the inbox entries.</returns>
+    protected abstract DbCommand CreateDeleteCommand(DbConnection connection, DateTimeOffset before, int batchSize);
 
     /// <summary>
     /// Determines whether the exception thrown by the insert represents a duplicate inbox
@@ -104,6 +119,4 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
     /// <param name="ex">The exception thrown while inserting the inbox entry.</param>
     /// <returns><c>true</c> when the exception means the message was already processed.</returns>
     protected abstract bool IsDuplicated(Exception ex);
-    
-    
 }

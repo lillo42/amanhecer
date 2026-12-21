@@ -33,6 +33,22 @@ public interface IInbox
     /// before; otherwise <see cref="InboxStoreResponse.AlreadyProcess"/>.</returns>
     /// <exception cref="ArgumentException">Thrown when the transaction is not one begun
     /// by the inbox's own <see cref="IInbox.TransactionManager"/>.</exception>
-    ValueTask<InboxStoreResponse> StoreAsync(Message message, ITransaction transaction,
+    ValueTask<InboxStoreResponse> StoreAsync(
+        Message message, 
+        ITransaction transaction,
+        CancellationToken cancellationToken = default);
+    
+    /// <summary>
+    /// Deletes processed inbox entries older than <paramref name="before"/>, removing at
+    /// most <paramref name="batchSize"/> entries per call.
+    /// </summary>
+    /// <param name="before">The instant before which entries become eligible for deletion.</param>
+    /// <param name="batchSize">The maximum number of entries to remove in this call.</param>
+    /// <param name="transaction">The transaction the deletion runs under.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    ValueTask DeleteAsync(
+        DateTimeOffset before, 
+        int batchSize, 
+        ITransaction transaction,
         CancellationToken cancellationToken = default);
 }

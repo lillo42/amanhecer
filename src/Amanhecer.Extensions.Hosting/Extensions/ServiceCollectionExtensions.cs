@@ -15,6 +15,8 @@ public static class ServiceCollectionExtensions
     /// <returns>The service collection for method chaining.</returns>
     public static IServiceCollection AddAmanhecerHost(this IServiceCollection services)
     {
-        return services.AddHostedService<ConsumerHostedService>();
+        return services
+            .AddHostedService<ConsumerHostedService>()
+            .AddHostedService<InboxCleanHostedService>();
     }
 }

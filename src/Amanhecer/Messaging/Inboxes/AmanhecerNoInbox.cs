@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions.Messaging;
@@ -21,13 +22,7 @@ public class AmanhecerNoInbox : IInbox
     /// <summary>
     /// Gets the inbox configuration, left at its defaults since nothing is recorded.
     /// </summary>
-    public InboxConfiguration Configuration { get; } = new InboxConfiguration();
-
-    /// <summary>
-    /// Gets or sets a value indicating whether transactions should be committed by the
-    /// inbox pipeline. Has no effect for this implementation.
-    /// </summary>
-    public bool AutoCommit { get; set; }
+    public InboxConfiguration Configuration { get; } = new();
 
     /// <summary>
     /// Always reports the message as inserted, since nothing is recorded.
@@ -36,8 +31,27 @@ public class AmanhecerNoInbox : IInbox
     /// <param name="transaction">The transaction the entry would be stored under.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns><see cref="InboxStoreResponse.Inserted"/> on every call.</returns>
-    public ValueTask<InboxStoreResponse> StoreAsync(Message message, ITransaction transaction, CancellationToken cancellationToken = default)
+    public ValueTask<InboxStoreResponse> StoreAsync(
+        Message message,
+        ITransaction transaction,
+        CancellationToken cancellationToken = default)
     {
         return new ValueTask<InboxStoreResponse>(InboxStoreResponse.Inserted);
+    }
+
+    /// <summary>
+    /// Does nothing, since no entries are ever recorded.
+    /// </summary>
+    /// <param name="before">The instant before which entries would be deleted.</param>
+    /// <param name="batchSize">The maximum number of entries that would be removed.</param>
+    /// <param name="transaction">The transaction the deletion would run under.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    public ValueTask DeleteAsync(
+        DateTimeOffset before,
+        int batchSize,
+        ITransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        return new ValueTask();
     }
 }

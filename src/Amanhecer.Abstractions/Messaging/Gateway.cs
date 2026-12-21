@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions.Messaging.Inboxes;
+using Amanhecer.Abstractions.Messaging.Outboxes;
 
 namespace Amanhecer.Abstractions.Messaging;
 

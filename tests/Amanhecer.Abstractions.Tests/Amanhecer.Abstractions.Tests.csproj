@@ -4,9 +4,10 @@
         <Nullable>enable</Nullable>
         <OutputType>Exe</OutputType>
         <IsPackable>false</IsPackable>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>$(AmanhecerTestFramework)</TargetFramework>
         <GenerateDocumentationFile>false</GenerateDocumentationFile>
         <RootNamespace>Amanhecer.Abstractions.Tests</RootNamespace>
+        <IsAotCompatible>false</IsAotCompatible>
     </PropertyGroup>
 
     <ItemGroup>

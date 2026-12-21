@@ -47,9 +47,10 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
             command.CommandTimeout = Configuration.CommandTimeout;
             command.Transaction = rdsTransaction.Transaction;
 
-            command.ExecuteNonQuery();
+            var affected = command.ExecuteNonQuery();
+            var response = affected == 0 ? InboxStoreResponse.AlreadyProcess : InboxStoreResponse.Inserted;
 
-            return new ValueTask<InboxStoreResponse>(InboxStoreResponse.Inserted);
+            return new ValueTask<InboxStoreResponse>(response);
         }
         catch (Exception e) when(IsDuplicated(e))
         {
@@ -76,9 +77,9 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
             command.CommandTimeout = Configuration.CommandTimeout;
             command.Transaction = rdsTransaction.Transaction;
 
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            var affected = await command.ExecuteNonQueryAsync(cancellationToken);
 
-            return InboxStoreResponse.Inserted;
+            return affected == 0 ? InboxStoreResponse.AlreadyProcess : InboxStoreResponse.Inserted;
         }
         catch (Exception e) when (IsDuplicated(e))
         {

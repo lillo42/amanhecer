@@ -55,6 +55,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IMessagePumpFactory, AmanhecerMessagePumpFactory>();
         services.TryAddTransient<EncodeMiddleware>();
         services.TryAddTransient<DecodeMiddleware>();
+        services.TryAddSingleton<InboxMiddleware>();
         services.TryAddSingleton<JsonMessageMapper>();
         services.TryAddSingleton<ITransactionAccessor, AmanhecerTransactionAccessor>();
 

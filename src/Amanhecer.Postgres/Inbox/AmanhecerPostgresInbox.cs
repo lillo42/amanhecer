@@ -1,9 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Data.Common;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Amanhecer.Abstractions;
+using Amanhecer.Abstractions.Extensions;
 using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Inboxes;
 using Amanhecer.Abstractions.Messaging.Transactions;
@@ -13,6 +12,7 @@ using Amanhecer.Messaging.Serializer;
 using Amanhecer.Postgres.Transaction;
 using Npgsql;
 using NpgsqlTypes;
+using AmanhecerSerializerContext = Amanhecer.Messaging.Serializer.AmanhecerSerializerContext;
 
 namespace Amanhecer.Postgres.Inbox;
 
@@ -44,10 +44,13 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
     {
         if (connection is not NpgsqlConnection npgsqlConnection)
         {
-            throw new InvalidOperationException();
+            throw new InvalidOperationException(
+                $"The connection must be an '{nameof(NpgsqlConnection)}', but got " +
+                $"'{connection.GetType().Name}'. Ensure the inbox is used with a transaction " +
+                "begun by its transaction manager.");
         }
-
-        var subscription = (ISubscription)message.Metadata[MetadataName.Subscription]!;
+        
+        var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
 
         var command = npgsqlConnection.CreateCommand();
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@MessageId", Value = message.Id });

@@ -1,9 +1,6 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
-using Amanhecer.Messaging.Inboxes;
-using Amanhecer.Messaging.Serializer;
 
-namespace Amanhecer.Messaging;
+namespace Amanhecer.Messaging.Serializer;
 
 /// <summary>
 /// Source-generated JSON serializer context used to serialize messages persisted in an
@@ -11,7 +8,7 @@ namespace Amanhecer.Messaging;
 /// </summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    DefaultIgnoreCondition = JsonIgnoreCondition.Always,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     DictionaryKeyPolicy = JsonKnownNamingPolicy.Unspecified)]
 [JsonSerializable(typeof(StoreMessage))]
 public partial class AmanhecerSerializerContext : JsonSerializerContext;

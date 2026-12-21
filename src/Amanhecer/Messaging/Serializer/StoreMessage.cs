@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
 
@@ -31,7 +32,8 @@ public class StoreMessage
         CorrelationId = message.CorrelationId;
         DataRef = message.DataRef;
         DataSchema = message.DataSchema;
-        Headers = message.Headers;
+        Headers = message.Headers.ToDictionary(
+            x => x.Key, x => x.Value?.ToString() ?? string.Empty);
         Id = message.Id;
         Payload = message.Payload.ToArray();
         PartitionKey = message.PartitionKey;
@@ -80,9 +82,10 @@ public class StoreMessage
     public Uri? DataSchema { get; set; }
 
     /// <summary>
-    /// Gets or sets transport-level headers carried with the message.
+    /// Gets or sets transport-level headers carried with the message, stringified so the
+    /// source-generated serializer can persist them.
     /// </summary>
-    public Dictionary<string, object?> Headers { get; set; } = [];
+    public Dictionary<string, string> Headers { get; set; } = [];
 
     /// <summary>
     /// Gets or sets the unique identifier of the message (the CloudEvents <c>id</c>

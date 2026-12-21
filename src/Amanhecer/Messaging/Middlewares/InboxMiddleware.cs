@@ -46,7 +46,7 @@ public partial class InboxMiddleware(ITransactionAccessor accessor, ILogger<Inbo
 
         try
         {
-            var response = await inbox.StoreAsync(message, transaction, context.CancellationToken)
+            var response = await inbox.StoreAsync(message, transaction.Inner, context.CancellationToken)
                 .ConfigureAwait(context.ContinueOnCapturedContext);
 
             if (response == InboxStoreResponse.Inserted)

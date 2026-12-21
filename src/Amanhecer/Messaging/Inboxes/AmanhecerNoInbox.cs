@@ -46,7 +46,7 @@ public class AmanhecerNoInbox : IInbox
     /// <param name="batchSize">The maximum number of entries that would be removed.</param>
     /// <param name="transaction">The transaction the deletion would run under.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
-    public ValueTask DeleteAsync(
+    public ValueTask CleanupAsync(
         DateTimeOffset before,
         int batchSize,
         ITransaction transaction,

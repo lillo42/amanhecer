@@ -61,8 +61,8 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
         }
     }
 
-    /// <inheritdoc cref="IInbox.DeleteAsync(DateTimeOffset, int, ITransaction, CancellationToken)"/>
-    public async ValueTask DeleteAsync(
+    /// <inheritdoc cref="IInbox.CleanupAsync"/>
+    public async ValueTask CleanupAsync(
         DateTimeOffset before,
         int batchSize,
         ITransaction transaction,

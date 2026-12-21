@@ -46,7 +46,7 @@ public interface IInbox
     /// <param name="batchSize">The maximum number of entries to remove in this call.</param>
     /// <param name="transaction">The transaction the deletion runs under.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
-    ValueTask DeleteAsync(
+    ValueTask CleanupAsync(
         DateTimeOffset before, 
         int batchSize, 
         ITransaction transaction,

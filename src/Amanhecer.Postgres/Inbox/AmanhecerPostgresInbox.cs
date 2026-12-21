@@ -6,7 +6,6 @@ using Amanhecer.Abstractions.Extensions;
 using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Inboxes;
 using Amanhecer.Abstractions.Messaging.Transactions;
-using Amanhecer.Messaging;
 using Amanhecer.Messaging.Inboxes;
 using Amanhecer.Messaging.Serializer;
 using Amanhecer.Postgres.Transaction;

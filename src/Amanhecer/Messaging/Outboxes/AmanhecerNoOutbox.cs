@@ -1,0 +1,41 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Amanhecer.Abstractions.Messaging;
+using Amanhecer.Abstractions.Messaging.Outboxes;
+using Amanhecer.Abstractions.Messaging.Transactions;
+using Amanhecer.Messaging.Transactions;
+
+namespace Amanhecer.Messaging.Outboxes;
+
+/// <summary>
+/// An <see cref="IOutbox"/> that records nothing, used when outgoing effects need no
+/// at-least-once guarantee.
+/// </summary>
+public class AmanhecerNoOutbox : IOutbox
+{
+    /// <inheritdoc cref="IOutbox.TransactionManager"/>
+    public ITransactionManager TransactionManager { get; set; } = new AmanhecerNoTransactionManager();
+
+    /// <inheritdoc cref="IOutbox.Configuration"/>
+    public OutboxConfiguration Configuration { get; set; } = new();
+
+    /// <inheritdoc cref="IOutbox.DepositAsync"/>
+    /// <remarks>
+    /// Records nothing: the response is undefined as no entry is ever stored.
+    /// </remarks>
+    public ValueTask<OutboxStoreResponse> DepositAsync(Message message, ITransaction transaction, CancellationToken cancellationToken = default)
+    {
+        return new ValueTask<OutboxStoreResponse>();
+    }
+
+    /// <inheritdoc cref="IOutbox.CleanupAsync"/>
+    /// <remarks>
+    /// Deletes nothing, as no entry is ever stored.
+    /// </remarks>
+    public ValueTask CleanupAsync(DateTimeOffset before, int batchSize, ITransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        return new ValueTask();
+    }
+}

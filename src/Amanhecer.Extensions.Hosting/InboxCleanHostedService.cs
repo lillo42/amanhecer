@@ -93,7 +93,7 @@ public partial class InboxCleanHostedService(IServiceProvider provider, ILogger<
 
             try
             {
-                await inbox.DeleteAsync(deleteBefore, config.DeleteBatchSize, transaction, cancellationToken);
+                await inbox.CleanupAsync(deleteBefore, config.DeleteBatchSize, transaction, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
 
                 Logger.BatchDeleted(logger, inboxName, config.DeleteBatchSize, deleteBefore);

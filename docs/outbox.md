@@ -101,6 +101,21 @@ schema when configured:
 await new AmanhecerPostgresOutboxProvisioner(outboxConfiguration).ProvisionAsync();
 ```
 
+Or let the gateway provisioning prepare the store when the gateway is first used, with the
+`provisionerStrategy` parameter of `UsePostgresOutbox`:
+
+- **`StoreProvisionerStrategy.AssumeExists`** (the default) — no data definition runs; the
+  store must already exist (created by a migration or a DBA-run script).
+- **`StoreProvisionerStrategy.ValidateIfExists`** — gateway start fails loudly when the
+  table is missing, instead of the first deposited message failing.
+- **`StoreProvisionerStrategy.CreateIfNotExists`** — the store is created when missing and
+  left untouched when it exists; safe on every startup.
+
+```csharp
+.UsePostgresOutbox("Host=localhost;Database=amanhecer;Username=postgres;Password=postgres",
+    provisionerStrategy: StoreProvisionerStrategy.CreateIfNotExists)
+```
+
 ### Running PostgreSQL locally
 
 The repository ships a compose file matching the test defaults

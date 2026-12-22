@@ -32,8 +32,23 @@ them).
 
 ## Provisioning the stores
 
-Create the tables with the provisioners — at startup or in a migration, before the gateway
-consumes or publishes. They are idempotent and safe to run on every startup:
+The gateway provisioning prepares the stores when the gateway is first used, according to
+the `provisionerStrategy` parameter of `UsePostgresInbox` / `UsePostgresOutbox`:
+
+- **`StoreProvisionerStrategy.AssumeExists`** (the default) — no data definition runs; the
+  stores must already exist.
+- **`StoreProvisionerStrategy.ValidateIfExists`** — gateway start fails loudly when a store
+  is missing.
+- **`StoreProvisionerStrategy.CreateIfNotExists`** — missing stores are created (schema
+  included); existing ones are left untouched. Safe on every startup.
+
+```csharp
+.UsePostgresOutbox("Host=localhost;Database=amanhecer;Username=postgres;Password=postgres",
+    provisionerStrategy: StoreProvisionerStrategy.CreateIfNotExists)
+```
+
+The provisioners can also be run directly — at startup or in a migration. They are
+idempotent and safe to run on every startup:
 
 ```csharp
 await new AmanhecerPostgresInboxProvisioner(inboxConfiguration).ProvisionAsync();

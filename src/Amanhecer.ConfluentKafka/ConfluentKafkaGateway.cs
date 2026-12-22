@@ -70,7 +70,9 @@ public class ConfluentKafkaGateway : Gateway<ConfluentKafkaPublication, Confluen
             ConfigureProducer?.Invoke(config);
             publication.ConfigureProducer.Invoke(config);
 
-            var producer = new ConfluentKafkaProducer(new ProducerBuilder<string?, byte[]>(config).Build());
+            var producer = new ConfluentKafkaProducer(
+                new ProducerBuilder<string?, byte[]>(config).Build(),
+                LoggerFactory?.CreateLogger<ConfluentKafkaProducer>());
             producers.Add(publication.RoutingKey, producer);
         }
 

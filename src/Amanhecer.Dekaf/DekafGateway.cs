@@ -124,7 +124,9 @@ public class DekafGateway : Gateway<DekafPublication, DekafSubscription>, ILogge
             ConfigureProducer?.Invoke(builder);
             publication.Configure(builder);
 
-            var producer = new DeKafProducer(builder.Build());
+            var producer = new DeKafProducer(
+                builder.Build(),
+                LoggerFactory?.CreateLogger<DeKafProducer>());
             producers.Add(publication.RoutingKey, producer);
         }
 

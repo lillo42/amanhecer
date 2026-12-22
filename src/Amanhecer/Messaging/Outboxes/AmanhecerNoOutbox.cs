@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions.Messaging;
@@ -20,6 +21,15 @@ public class AmanhecerNoOutbox : IOutbox
     /// <inheritdoc cref="IOutbox.Configuration"/>
     public OutboxConfiguration Configuration { get; set; } = new();
 
+    /// <inheritdoc cref="IOutbox.GetMessagesToBePublishAsync"/>
+    /// <remarks>
+    /// Returns nothing, as no entry is ever stored.
+    /// </remarks>
+    public ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil, int batchSize, CancellationToken cancellationToken = default)
+    {
+        return new ValueTask<IEnumerable<Message>>([]);
+    }
+
     /// <inheritdoc cref="IOutbox.DepositAsync"/>
     /// <remarks>
     /// Records nothing: the response is undefined as no entry is ever stored.
@@ -27,6 +37,15 @@ public class AmanhecerNoOutbox : IOutbox
     public ValueTask<OutboxStoreResponse> DepositAsync(Message message, ITransaction transaction, CancellationToken cancellationToken = default)
     {
         return new ValueTask<OutboxStoreResponse>();
+    }
+
+    /// <inheritdoc cref="IOutbox.MarkAsPublishedAsync"/>
+    /// <remarks>
+    /// Does nothing, as no entry is ever stored.
+    /// </remarks>
+    public ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default)
+    {
+        return new ValueTask();
     }
 
     /// <inheritdoc cref="IOutbox.CleanupAsync"/>

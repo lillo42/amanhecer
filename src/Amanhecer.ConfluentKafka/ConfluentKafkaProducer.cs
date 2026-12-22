@@ -4,6 +4,8 @@ using System.Threading.Tasks;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
 using Confluent.Kafka;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Amanhecer.ConfluentKafka;
 
@@ -12,8 +14,19 @@ namespace Amanhecer.ConfluentKafka;
 /// Confluent.Kafka producer client.
 /// </summary>
 /// <param name="producer">The producer client shared by the publications of a gateway.</param>
-public class ConfluentKafkaProducer(IProducer<string?, byte[]> producer) : IProducer, IDisposable
+/// <param name="logger">The logger used to record confirmation diagnostics. Pass <c>null</c>
+/// to disable logging.</param>
+public class ConfluentKafkaProducer(IProducer<string?, byte[]> producer, ILogger<ConfluentKafkaProducer>? logger = null)
+    : IProducer, IPublishConfirmingProducer, IDisposable
 {
+    private readonly ILogger<ConfluentKafkaProducer> _logger = logger ?? NullLogger<ConfluentKafkaProducer>.Instance;
+
+    /// <inheritdoc />
+    public event Func<PublishConfirmation, Task>? OnPublishedAsync;
+
+    /// <inheritdoc />
+    public event Func<PublishConfirmation, Exception?, Task>? OnPublishErrorAsync;
+
     /// <inheritdoc />
     public async ValueTask ProduceAsync(Message message, IPublication publication, AmanhecerContext context)
     {
@@ -25,13 +38,31 @@ public class ConfluentKafkaProducer(IProducer<string?, byte[]> producer) : IProd
         InjectCloudEventHeaders(message);
         if (kafkaPublication.WaitForConfirmation)
         {
-            // Await the delivery report: broker errors surface as publish exceptions and the
-            // task only completes once the record is acknowledged.
+            // Awaited mode: the delivery report IS the confirmation, so it is raised inline
+            // before returning. A rejected record throws instead — the caller sees the error
+            // directly and no confirmation event is raised for it.
             await producer.ProduceAsync(kafkaPublication.Topic, ToKafkaMessage(message, kafkaPublication));
+            await OnPublishedAsync.InvokeAllAsync(new PublishConfirmation(message), _logger);
             return;
         }
 
-        producer.Produce(kafkaPublication.Topic, ToKafkaMessage(message, kafkaPublication));
+        // Fire-and-forget: the delivery report arrives later and raises the confirmation
+        // events. The raise runs on the thread pool so the client's delivery-report worker
+        // is never blocked by subscriber handlers.
+        producer.Produce(kafkaPublication.Topic, ToKafkaMessage(message, kafkaPublication),
+            report => _ = Task.Run(() => RaiseDeliveryReportAsync(message, report)));
+    }
+
+    private async Task RaiseDeliveryReportAsync(Message message, DeliveryReport<string?, byte[]> report)
+    {
+        if (report.Error.IsError)
+        {
+            await OnPublishErrorAsync.InvokeAllAsync(new PublishConfirmation(message),
+                new KafkaException(report.Error), _logger);
+            return;
+        }
+
+        await OnPublishedAsync.InvokeAllAsync(new PublishConfirmation(message), _logger);
     }
 
     private static void InjectCloudEventHeaders(Message message)

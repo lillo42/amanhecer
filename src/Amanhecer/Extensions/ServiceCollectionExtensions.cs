@@ -63,6 +63,7 @@ public static class ServiceCollectionExtensions
         configure?.Invoke(cfg);
 
         cfg.AddRoutingKey("Amanhecer.Messaging.Post", routing => routing.UseHandler<PostMessageHandler>());
+        cfg.AddRoutingKey("Amanhecer.Messaging.Deposit", routing => routing.UseHandler<DepositMessageHandler>());
 
         // Publication routing keys resolve the producer and the publication, so duplicates
         // across gateways would make the finders ambiguous.

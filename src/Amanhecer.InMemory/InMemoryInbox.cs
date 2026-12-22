@@ -86,6 +86,20 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
         return new ValueTask<InboxStoreResponse>(InboxStoreResponse.AlreadyProcess);
     }
 
+    /// <inheritdoc cref="IInbox.ExistsAsync"/>
+    public ValueTask<bool> ExistsAsync(Message message, ITransaction transaction, CancellationToken cancellationToken = default)
+    {
+        ValidateTransaction(transaction);
+
+        var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
+
+        var id = _keyPrefix == null
+            ? $"{subscription.Name}:{message.Id}"
+            : $"{_keyPrefix}:{subscription.Name}:{message.Id}";
+
+        return new ValueTask<bool>(_messages.ContainsKey(id));
+    }
+
     /// <inheritdoc cref="IInbox.CleanupAsync"/>
     /// <remarks>
     /// The transaction is validated but otherwise ignored: the deletion is applied to

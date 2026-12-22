@@ -11,8 +11,10 @@ public enum InboxMode
     Simple,
 
     /// <summary>
-    /// Deduplicates on the message id and its content, also skipping messages that were
-    /// recorded before with the same payload.
+    /// Deduplicates on the message id exactly like <see cref="Simple"/>, and additionally
+    /// persists the serialized message payload for auditing and debugging. The payload
+    /// plays no part in deduplication: a message is a duplicate whenever its id was
+    /// recorded before, regardless of its content.
     /// </summary>
     Full
 }

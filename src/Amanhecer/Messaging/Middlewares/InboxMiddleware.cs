@@ -55,6 +55,13 @@ public partial class InboxMiddleware(ITransactionAccessor accessor, ILogger<Inbo
                 await transaction.CommitAsync(context.CancellationToken)
                     .ConfigureAwait(context.ContinueOnCapturedContext);
             }
+            else if (inbox.Configuration.OnDuplicate == InboxDuplicateAction.Throw)
+            {
+                // Duplicate handled as a failure: the catch below rolls the owned
+                // transaction back and rethrows, leaving the message to the transport's
+                // redelivery or dead-letter policy.
+                throw new InboxDuplicateException(message.Id, subscription.Name);
+            }
             else
             {
                 // Duplicate: the inbox insert was rejected, so there is nothing to commit.
@@ -62,6 +69,18 @@ public partial class InboxMiddleware(ITransactionAccessor accessor, ILogger<Inbo
                 // left untouched for its outer scope.
                 Logger.Duplicate(logger, message.Id, subscription.Name);
             }
+        }
+        catch (Exception exception)
+        {
+            // Log the handling failure, then roll back what this middleware owns so the
+            // inbox insert is not left dangling until disposal; a borrowed transaction is
+            // no-op'd by InnerTransaction and left to its outer scope. The token is
+            // deliberately CancellationToken.None: when the failure is a cancellation, a
+            // rollback issued with the ambient token would throw instead of running.
+            Logger.Failure(logger, message.Id, subscription.Name, exception);
+            await transaction.RollbackAsync(CancellationToken.None)
+                .ConfigureAwait(context.ContinueOnCapturedContext);
+            throw;
         }
         finally
         {
@@ -101,6 +120,10 @@ public partial class InboxMiddleware(ITransactionAccessor accessor, ILogger<Inbo
         [LoggerMessage(LogLevel.Warning,
             "Duplicate message {MessageId} for subscription {SubscriptionName} was already processed and will be skipped")]
         public static partial void Duplicate(ILogger logger, string messageId, string subscriptionName);
+
+        [LoggerMessage(LogLevel.Error,
+            "Failed to process message {MessageId} for subscription {SubscriptionName}")]
+        public static partial void Failure(ILogger logger, string messageId, string subscriptionName, Exception exception);
     }
 
     /// <summary>

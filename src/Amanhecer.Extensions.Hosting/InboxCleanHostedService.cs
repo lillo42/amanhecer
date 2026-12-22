@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Inboxes;
+using Amanhecer.Abstractions.Messaging.Transactions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -88,11 +89,12 @@ public partial class InboxCleanHostedService(IServiceProvider provider, ILogger<
         var inboxName = inbox.GetType().Name;
         while (!cancellationToken.IsCancellationRequested)
         {
-            var deleteBefore = DateTimeOffset.UtcNow.Add(-config.RetentionPeriod);
-            var transaction = await inbox.TransactionManager.BeginAsync(cancellationToken);
-
+            ITransaction? transaction = null;
             try
             {
+                var deleteBefore = DateTimeOffset.UtcNow.Add(-config.RetentionPeriod);
+                transaction = await inbox.TransactionManager.BeginAsync(cancellationToken);
+
                 await inbox.CleanupAsync(deleteBefore, config.DeleteBatchSize, transaction, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
 
@@ -100,16 +102,70 @@ public partial class InboxCleanHostedService(IServiceProvider provider, ILogger<
 
                 await Task.Delay(config.DeleteBatchDelay, cancellationToken);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await RollbackAsync(transaction, inboxName);
                 break;
             }
             catch (Exception exception)
             {
-                await transaction.RollbackAsync(cancellationToken);
+                // Roll back so the failed batch leaves no transaction open and the loop can
+                // carry on with a fresh one; a failure to begin (for instance when the
+                // database is unreachable) has no transaction to roll back.
+                await RollbackAsync(transaction, inboxName);
                 Logger.CleanupFailed(logger, inboxName, exception);
             }
+            finally
+            {
+                // The transaction owns the connection it was begun on: releasing it here
+                // stops the loop from leaking one connection per batch.
+                await DisposeAsync(transaction, inboxName);
+            }
+        }
+    }
+
+    // Rolls the transaction back, swallowing failures: on a broken connection the rollback
+    // fails as well, and the cleanup loop must keep running. The token is deliberately
+    // CancellationToken.None — on shutdown the ambient token is already cancelled and a
+    // rollback issued with it would throw instead of running.
+    private async Task RollbackAsync(ITransaction? transaction, string inboxName)
+    {
+        if (transaction == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            Logger.CleanupRollbackFailed(logger, inboxName, exception);
+        }
+    }
+
+    private async Task DisposeAsync(ITransaction? transaction, string inboxName)
+    {
+        if (transaction == null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (transaction is IAsyncDisposable asyncDisposable)
+            {
+                await asyncDisposable.DisposeAsync();
+            }
+            else if (transaction is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
+        }
+        catch (Exception exception)
+        {
+            Logger.CleanupDisposeFailed(logger, inboxName, exception);
         }
     }
 
@@ -126,5 +182,13 @@ public partial class InboxCleanHostedService(IServiceProvider provider, ILogger<
         [LoggerMessage(LogLevel.Error,
             "Failed to delete processed inbox entries from inbox {InboxName}")]
         public static partial void CleanupFailed(ILogger logger, string inboxName, Exception exception);
+
+        [LoggerMessage(LogLevel.Warning,
+            "Failed to roll back the cleanup transaction of inbox {InboxName}")]
+        public static partial void CleanupRollbackFailed(ILogger logger, string inboxName, Exception exception);
+
+        [LoggerMessage(LogLevel.Warning,
+            "Failed to dispose the cleanup transaction of inbox {InboxName}")]
+        public static partial void CleanupDisposeFailed(ILogger logger, string inboxName, Exception exception);
     }
 }

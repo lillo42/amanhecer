@@ -127,6 +127,12 @@ public static class ServiceCollectionExtensions
                 subscription.Transformers);
         }
 
+        // Named inboxes resolve after the whole graph is configured, so registration order
+        // in the configurator does not matter. Gateway names resolve first, so they flow to
+        // the subscriptions that declare no inbox of their own; subscription names resolve
+        // last, so a subscription's explicit named reference wins over its gateway default.
+        cfg.ResolveGatewayNamedInboxes();
+
         foreach (var gateway in cfg.Gateways)
         {
             foreach (var publication in gateway.Publications)
@@ -139,6 +145,8 @@ public static class ServiceCollectionExtensions
                 subscription.Inbox ??= gateway.Inbox;
             }
         }
+
+        cfg.ResolveSubscriptionNamedInboxes();
 
         // Explicitly named pipelines that belong to no publication or subscription still
         // get the global transformers.

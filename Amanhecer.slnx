@@ -35,6 +35,7 @@
     <Project Path="tests/Amanhecer.RabbitMq.Streams.Tests/Amanhecer.RabbitMq.Streams.Tests.csproj" />
     <Project Path="tests/Amanhecer.IntegrationTests/Amanhecer.IntegrationTests.csproj" />
     <Project Path="tests/Amanhecer.OpenTelemetry.Tests/Amanhecer.OpenTelemetry.Tests.csproj" />
+    <Project Path="tests/Amanhecer.Postgres.Tests/Amanhecer.Postgres.Tests.csproj" />
     <Project Path="tests/Amanhecer.Tests/Amanhecer.Tests.csproj" />
   </Folder>
 </Solution>

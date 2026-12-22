@@ -14,6 +14,10 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddAmanhecer(amanhecer => amanhecer
     .AddRequestHandler<GreetingHandler>()
     .UsingMessagingGateway(messaging => messaging.UsingInMemory(inMemory => inMemory
+        // Deduplicates consumed messages: the handler runs at most once per message id.
+        // The inbox participates in the handler's transaction, so a failed handling
+        // releases the dedup claim and the message can be redelivered.
+        .UseInMemoryInbox()
         .Publications(publications => publications.AddPublication(publication => publication
             .RoutingKey(Topics.Greeting)
             .CreateOrOverride(create => create.Capacity(1024))))

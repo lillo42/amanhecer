@@ -61,6 +61,34 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
         }
     }
 
+    /// <inheritdoc cref="IInbox.ExistsAsync"/>
+    public async ValueTask<bool> ExistsAsync(
+        Message message,
+        ITransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        if (transaction is not AmanhecerRdsTransaction rdsTransaction)
+        {
+            throw new ArgumentException(
+                $"The transaction must be an '{nameof(AmanhecerRdsTransaction)}', but got " +
+                $"'{transaction.GetType().Name}'. Ensure the inbox is used with a transaction " +
+                "begun by its transaction manager.",
+                nameof(transaction));
+        }
+
+#if NETFRAMEWORK || NETSTANDARD
+        using var command = CreateExistsCommand(rdsTransaction.Connection, message);
+#else
+        await using var command = CreateExistsCommand(rdsTransaction.Connection, message);
+#endif
+        command.CommandTimeout = Configuration.CommandTimeout;
+        command.Transaction = rdsTransaction.Transaction;
+
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+
+        return result is bool exists && exists;
+    }
+
     /// <inheritdoc cref="IInbox.CleanupAsync"/>
     public async ValueTask CleanupAsync(
         DateTimeOffset before,
@@ -100,6 +128,16 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
     /// <param name="message">The consumed message being recorded.</param>
     /// <returns>The command that inserts the inbox entry.</returns>
     protected abstract DbCommand CreateInsertCommand(DbConnection connection, Message message);
+
+    /// <summary>
+    /// Creates the command that checks whether the message id is already recorded in the
+    /// inbox table, bound to the given connection. The command must return a Boolean
+    /// scalar.
+    /// </summary>
+    /// <param name="connection">The connection the command is executed on.</param>
+    /// <param name="message">The message being looked up.</param>
+    /// <returns>The command that checks for the inbox entry.</returns>
+    protected abstract DbCommand CreateExistsCommand(DbConnection connection, Message message);
 
     /// <summary>
     /// Creates the command that deletes processed inbox entries older than

@@ -37,6 +37,9 @@ public abstract class Gateway<TPublication, TSubscription> : IGateway
     /// </summary>
     public IInbox? Inbox { get; set; }
 
+    /// <inheritdoc cref="IGateway.InboxName"/>
+    public string? InboxName { get; set; }
+
     /// <summary>
     /// Gets or sets the outbox applied by default to every publication declared on this
     /// gateway that does not declare its own.

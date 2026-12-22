@@ -163,4 +163,13 @@ public interface ISubscription
     /// subscription, providing at-most-once processing.
     /// </summary>
     IInbox? Inbox { get; set; }
+
+    /// <summary>
+    /// Gets or sets the name of the inbox registered on the configurator (see
+    /// <c>AddNamedInbox</c>) this subscription deduplicates through. The name resolves to
+    /// an <see cref="Inbox"/> when the configuration completes, so registration order
+    /// does not matter; an explicit <see cref="Inbox"/> instance takes precedence over a
+    /// name only when the name was not set last.
+    /// </summary>
+    string? InboxName { get; set; }
 }

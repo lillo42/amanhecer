@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
+using Amanhecer.Abstractions.Messaging.Inboxes;
 using Amanhecer.Messaging.Transformers;
 using Amanhecer.RabbitMq.Provisioners;
 
@@ -14,7 +15,7 @@ namespace Amanhecer.RabbitMq.Configurations;
 /// key they are dispatched with, and the message mapper used to map them to application
 /// requests.
 /// </summary>
-public class RabbitMqSubscriptionConfigurator
+public class RabbitMqSubscriptionConfigurator : IInboxConfigurator
 {
     private string? _name;
 
@@ -417,6 +418,46 @@ public class RabbitMqSubscriptionConfigurator
         return this;
     }
 
+    private IInbox? _inbox;
+
+    private string? _inboxName;
+
+    /// <summary>
+    /// Attaches an inbox to the subscription, providing at-most-once processing by
+    /// deduplicating consumed messages. When no inbox is set here, the gateway's inbox
+    /// applies.
+    /// </summary>
+    /// <param name="inbox">The inbox consumed messages are deduplicated through.</param>
+    /// <returns>The configurator instance for method chaining.</returns>
+    public RabbitMqSubscriptionConfigurator UseInbox(IInbox inbox)
+    {
+        _inbox = inbox ?? throw new ArgumentNullException(nameof(inbox));
+        _inboxName = null;
+        return this;
+    }
+
+    /// <summary>
+    /// Attaches the inbox registered on the configurator under the given name (see
+    /// <c>AddNamedInbox</c>) to the subscription. The name resolves to its inbox when the
+    /// configuration completes, so registration order does not matter. Setting a name
+    /// clears a previously set inbox instance; the last call wins.
+    /// </summary>
+    /// <param name="inboxName">The name the inbox is registered under.</param>
+    /// <returns>The configurator instance for method chaining.</returns>
+    public RabbitMqSubscriptionConfigurator UseInbox(string inboxName)
+    {
+        if (string.IsNullOrEmpty(inboxName))
+        {
+            throw new ArgumentException("The inbox name cannot be null or empty.", nameof(inboxName));
+        }
+
+        _inbox = null;
+        _inboxName = inboxName;
+        return this;
+    }
+
+    void IInboxConfigurator.UseInbox(IInbox inbox) => UseInbox(inbox);
+
     internal RabbitMqSubscription ToSubscription()
     {
         if (string.IsNullOrEmpty(_toRoutingKey))
@@ -451,6 +492,8 @@ public class RabbitMqSubscriptionConfigurator
             DefaultSource = _defaultSource ?? new Uri("amanhecer", UriKind.RelativeOrAbsolute),
             DefaultType = _defaultType ?? "default",
             Provisioner = _provisioner,
+            Inbox = _inbox,
+            InboxName = _inboxName,
             DeadLetterQueueRoutingKey = _deadLetterQueueRoutingKey,
             InvalidMessageRoutingKey = _invalidMessageRoutingKey
         };

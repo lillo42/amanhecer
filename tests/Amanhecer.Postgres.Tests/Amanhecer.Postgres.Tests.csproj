@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <Nullable>enable</Nullable>
+        <OutputType>Exe</OutputType>
+        <IsPackable>false</IsPackable>
+        <TargetFramework>$(AmanhecerTestFramework)</TargetFramework>
+        <IsAotCompatible>false</IsAotCompatible>
+        <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="TUnit" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\Amanhecer.Postgres\Amanhecer.Postgres.csproj" />
+        <ProjectReference Include="..\..\src\Amanhecer.InMemory\Amanhecer.InMemory.csproj" />
+    </ItemGroup>
+
+</Project>

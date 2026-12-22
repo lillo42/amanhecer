@@ -101,4 +101,7 @@ public abstract class Subscription(string toRoutingKey) : ISubscription
 
     /// <inheritdoc cref="ISubscription.Inbox"/>
     public IInbox? Inbox { get; set; }
+
+    /// <inheritdoc cref="ISubscription.InboxName"/>
+    public string? InboxName { get; set; }
 }

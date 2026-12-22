@@ -40,6 +40,21 @@ public class AmanhecerNoInbox : IInbox
     }
 
     /// <summary>
+    /// Always reports the message as not recorded, since nothing is ever recorded.
+    /// </summary>
+    /// <param name="message">The message to look up.</param>
+    /// <param name="transaction">The transaction the lookup would run under.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns><c>false</c> on every call.</returns>
+    public ValueTask<bool> ExistsAsync(
+        Message message,
+        ITransaction transaction,
+        CancellationToken cancellationToken = default)
+    {
+        return new ValueTask<bool>(false);
+    }
+
+    /// <summary>
     /// Does nothing, since no entries are ever recorded.
     /// </summary>
     /// <param name="before">The instant before which entries would be deleted.</param>

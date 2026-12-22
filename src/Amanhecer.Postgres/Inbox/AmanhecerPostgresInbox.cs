@@ -18,7 +18,10 @@ namespace Amanhecer.Postgres.Inbox;
 /// <summary>
 /// An <see cref="AmanhecerRdsInbox"/> backed by PostgreSQL. Inserts the consumed message
 /// id (and, in <see cref="InboxMode.Full"/>, the serialized message payload as JSONB) into
-/// a PostgreSQL table, relying on the unique constraint for deduplication.
+/// a PostgreSQL table with <c>ON CONFLICT DO NOTHING</c>, so a duplicate insert affects no
+/// rows and is reported as <see cref="InboxStoreResponse.AlreadyProcess"/> without
+/// aborting the surrounding transaction; the unique-constraint violation is still caught
+/// as a safety net.
 /// </summary>
 /// <param name="configuration">The configuration of the inbox, including the connection
 /// string, schema and table.</param>
@@ -119,14 +122,51 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
         return ex is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
     }
 
+    /// <summary>
+    /// Creates the PostgreSQL command that checks whether the consumed message id is
+    /// already recorded for the subscription it carries.
+    /// </summary>
+    /// <param name="connection">The connection the command is executed on.</param>
+    /// <param name="message">The message being looked up.</param>
+    /// <returns>The command that checks for the inbox entry.</returns>
+    protected override DbCommand CreateExistsCommand(DbConnection connection, Message message)
+    {
+        if (connection is not NpgsqlConnection npgsqlConnection)
+        {
+            throw new InvalidOperationException(
+                $"The connection must be an '{nameof(NpgsqlConnection)}', but got " +
+                $"'{connection.GetType().Name}'. Ensure the inbox is used with a transaction " +
+                "begun by its transaction manager.");
+        }
+
+        var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
+
+        var command = npgsqlConnection.CreateCommand();
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@MessageId", Value = message.Id });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@SubscriptionName", Value = subscription.Name });
+        command.CommandText = string.Format(Exists, GetSchema(), GetTable());
+
+        return command;
+    }
+
+    private const string Exists =
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM "{0}"."{1}"
+                WHERE "message_id" = @MessageId AND "subscription_name" = @SubscriptionName
+        );
+        """;
+
     private const string SimpleInsert =
         """
-        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at") VALUES (@MessageId, @SubscriptionName, @At);
+        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at") VALUES (@MessageId, @SubscriptionName, @At)
+            ON CONFLICT DO NOTHING;
         """;
 
     private const string FullInsert =
         """
-        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at", "payload") VALUES (@MessageId, @SubscriptionName, @At, @Payload);
+        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at", "payload") VALUES (@MessageId, @SubscriptionName, @At, @Payload)
+            ON CONFLICT DO NOTHING;
         """;
 
     private const string Delete =

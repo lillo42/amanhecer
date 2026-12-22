@@ -37,6 +37,19 @@ public interface IInbox
         Message message, 
         ITransaction transaction,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks whether the message has already been recorded for the subscription it
+    /// carries.
+    /// </summary>
+    /// <param name="message">The message to look up.</param>
+    /// <param name="transaction">The transaction the lookup runs under.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns><c>true</c> when the message is recorded in the inbox; otherwise <c>false</c>.</returns>
+    ValueTask<bool> ExistsAsync(
+        Message message,
+        ITransaction transaction,
+        CancellationToken cancellationToken = default);
     
     /// <summary>
     /// Deletes processed inbox entries older than <paramref name="before"/>, removing at

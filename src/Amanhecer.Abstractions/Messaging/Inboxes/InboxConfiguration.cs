@@ -14,6 +14,12 @@ public class InboxConfiguration
     public InboxMode Mode { get; set; } = InboxMode.Simple;
 
     /// <summary>
+    /// Gets or sets what happens when a message that was already processed arrives again.
+    /// Defaults to <see cref="InboxDuplicateAction.Skip"/>.
+    /// </summary>
+    public InboxDuplicateAction OnDuplicate { get; set; } = InboxDuplicateAction.Skip;
+
+    /// <summary>
     /// Gets or sets the cleanup configuration for processed inbox entries. When
     /// <c>null</c>, cleanup is disabled and processed entries are retained indefinitely.
     /// </summary>

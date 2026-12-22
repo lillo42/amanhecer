@@ -45,6 +45,61 @@ public class InMemoryInboxTests
     }
 
     [Test]
+    public async Task When_Checking_A_Recorded_Message_Should_Return_True()
+    {
+        var inbox = new InMemoryInbox();
+        var transaction = await BeginTransactionAsync(inbox);
+        var message = CreateMessage();
+
+        await inbox.StoreAsync(message, transaction);
+
+        var exists = await inbox.ExistsAsync(message, transaction).AsTask();
+
+        await Assert.That(exists).IsTrue();
+    }
+
+    [Test]
+    public async Task When_Checking_An_Unknown_Message_Should_Return_False()
+    {
+        var inbox = new InMemoryInbox();
+        var transaction = await BeginTransactionAsync(inbox);
+
+        var exists = await inbox.ExistsAsync(CreateMessage(), transaction).AsTask();
+
+        await Assert.That(exists).IsFalse();
+    }
+
+    [Test]
+    public async Task When_Checking_A_Message_Whose_Transaction_Rolled_Back_Should_Return_False()
+    {
+        var inbox = new InMemoryInbox();
+        var message = CreateMessage();
+
+        var transaction = await BeginTransactionAsync(inbox);
+        await inbox.StoreAsync(message, transaction);
+        await transaction.RollbackAsync();
+
+        var exists = await inbox.ExistsAsync(message, await BeginTransactionAsync(inbox)).AsTask();
+
+        await Assert.That(exists).IsFalse();
+    }
+
+    [Test]
+    public async Task When_Checking_A_Message_For_Another_Subscription_Should_Return_False()
+    {
+        var inbox = new InMemoryInbox();
+        var transaction = await BeginTransactionAsync(inbox);
+        var message = new Message();
+        message.Metadata[MetadataName.Subscription] = new InMemorySubscription("tests.first", "tests.first");
+        await inbox.StoreAsync(message, transaction);
+
+        message.Metadata[MetadataName.Subscription] = new InMemorySubscription("tests.second", "tests.second");
+        var exists = await inbox.ExistsAsync(message, transaction).AsTask();
+
+        await Assert.That(exists).IsFalse();
+    }
+
+    [Test]
     public async Task When_Storing_The_Same_Message_For_Another_Subscription_Should_Return_Inserted()
     {
         var inbox = new InMemoryInbox();

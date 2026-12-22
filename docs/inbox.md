@@ -2,7 +2,8 @@
 
 The inbox deduplicates consumed messages: a message that was already processed successfully
 is not dispatched again. Attach it to a subscription — or to a gateway, as the default for
-all its subscriptions — through the fluent API; every transport's configurators accept it.
+all its subscriptions — through the fluent API on configurators that implement
+`IInboxConfigurator` (RabbitMQ classic queues, Confluent Kafka, Dekaf, and in-memory).
 
 The PostgreSQL implementation lives in the `Amanhecer.Postgres` package
 ([package README](../src/Amanhecer.Postgres/README.md)); the in-memory one in

@@ -1,9 +1,11 @@
 # Outbox (at-least-once publishing)
 
 The outbox records outgoing messages in the same transaction as the handling that produced
-them, so a message is published if and only if the handling commits. Attach it to a
-publication — or to a gateway, as the default for all its publications — through the fluent
-API; every transport's configurators accept it.
+them: a committed handling leaves an entry for the background publisher, while a rolled-back
+handling leaves none. Delivery is at least once while the entry remains in the store, and
+duplicates are possible. Attach the outbox to a publication — or to a gateway, as the default
+for all its publications — through the fluent API on configurators that implement
+`IOutboxConfigurator` (RabbitMQ classic queues, Confluent Kafka, Dekaf, and in-memory).
 
 The PostgreSQL implementation lives in the `Amanhecer.Postgres` package
 ([package README](../src/Amanhecer.Postgres/README.md)); the in-memory one in
@@ -46,11 +48,15 @@ drains the outbox: it claims a batch, posts it to the transport, and marks the e
 published. Two behaviours matter:
 
 - **Claims are atomic.** The claim stamps the loaded entries invisible for the
-  `VisibilityTimeout`, so concurrent publishers (several instances, several loops) never
-  post the same message twice. A crashed publisher's claims lapse, and its messages are
-  produced again — hence at-least-once: a publish may run twice, never zero times.
-- **Producers that confirm publishes** (RabbitMQ publisher confirms, Kafka acks) mark the
-  entry only on the broker's acknowledgement; the others are marked inline after the post.
+  `VisibilityTimeout`, so concurrent publishers (several instances, several loops) do not
+  claim the same entry while that timeout is active. When the timeout lapses, the entry can
+  be claimed and posted again, including when the original publisher crashed or its publish
+  is still running. Duplicates are therefore possible.
+- **Publish confirmation depends on retained publication metadata.** In-memory entries keep
+  that metadata, so producers that confirm publishes (RabbitMQ publisher confirms, Kafka
+  acks) mark the entry only on the broker's acknowledgement. PostgreSQL entries are restored
+  without publication metadata and are marked inline after the post; see
+  [Caveats and limits](#caveats-and-limits).
 
 ## Configuration
 
@@ -61,17 +67,24 @@ published. Two behaviours matter:
 | `VisibilityTimeout` | 1 minute | How long claimed entries stay invisible to other publishers before becoming eligible again. |
 | `PollingDelay` | 10 ms | Delay between publish polls; also the back-off after a failed poll. |
 | `PublishBatchSize` | 100 | Maximum messages claimed per poll. |
-| `Cleanup` | `null` (disabled) | Retention deletion of published entries: `DeleteBatchSize` (100), `DeleteBatchDelay` (1 minute), `RetentionPeriod` (1 day). |
+| `Cleanup` | `null` (disabled) | Retention deletion of entries older than `RetentionPeriod`, including entries still pending publication: `DeleteBatchSize` (100), `DeleteBatchDelay` (1 minute), `RetentionPeriod` (1 day). |
 
-The outbox's deduplication window is the retention period as well: depositing the same
-message id again after its entry was cleaned up publishes it again.
+When cleanup is enabled and the outbox is attached through the host (`AddAmanhecerHost`),
+the `OutboxCleanHostedService` runs the deletion in batches.
+
+Publishing deletes an entry immediately. Deposit deduplication therefore lasts only while
+its pending entry remains: a repeated deposit is ignored while the original is pending, but
+depositing the same publication and message id after publication or cleanup inserts and
+publishes a new entry.
 
 ## In-memory outbox
 
-`Amanhecer.InMemory` ships `UseInMemoryOutbox()` with the same semantics, backed by a
-concurrent dictionary — ideal for tests and broker-free deployments. It accepts a
-`keyPrefix` (so two gateways deduplicate independently), an `entryLimit` safety net and a
-`TimeProvider` for deterministic retention in tests.
+`Amanhecer.InMemory` ships `InMemoryOutbox` with the same pending-entry semantics, backed by
+a concurrent dictionary — ideal for tests and single-process deployments. Attach it with
+`.UseOutbox(new InMemoryOutbox(...))`. Its constructor accepts a `keyPrefix` (so two gateways
+deduplicate independently), an `entryLimit` safety net and a `TimeProvider` for deterministic
+retention in tests. Once `entryLimit` is exceeded, the oldest entries are compacted; this can
+discard pending messages and ends deduplication for the removed entries.
 
 ## The PostgreSQL store
 
@@ -132,8 +145,9 @@ podman compose -f docker-compose-postgres.yaml up -d
   subscription) is process-local. A message loaded back from the store carries no
   publication metadata, so the outbox publisher marks it published inline instead of
   waiting for a broker confirmation.
-- **Ordering is not guaranteed within a millisecond.** Claims order by the deposit
-  instant; two entries deposited in the same instant are produced in arbitrary order.
-- **Retention erases deduplication.** The outbox trades retention size for the length of
-  the deposit deduplication window — size `Cleanup.RetentionPeriod` for how long your
-  producers may retry a deposit.
+- **Publication order is not guaranteed.** Claims are selected oldest-first by
+  `inserted_at`, but concurrent publisher loops and delayed retries can produce entries in a
+  different order.
+- **Cleanup can discard pending messages.** Retention deletion applies to every remaining
+  entry older than `Cleanup.RetentionPeriod`, including entries that have never published.
+  At-least-once delivery applies only while an entry remains in the store.

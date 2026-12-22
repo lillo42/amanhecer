@@ -76,12 +76,9 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
 
         var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
 
-        var id = _keyPrefix == null
-            ? $"{subscription.Name}:{message.Id}"
-            : $"{_keyPrefix}:{subscription.Name}:{message.Id}";
-        if (_messages.TryAdd(id, _timeProvider.GetUtcNow()))
+        if (_messages.TryAdd(CreateEntryKey(subscription, message.Id), _timeProvider.GetUtcNow()))
         {
-            inMemoryTransaction.TrackInsert(id);
+            inMemoryTransaction.TrackInsert(CreateEntryKey(subscription, message.Id));
             CompactToLimit();
 
             return new ValueTask<InboxStoreResponse>(InboxStoreResponse.Inserted);
@@ -98,11 +95,7 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
 
         var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
 
-        var id = _keyPrefix == null
-            ? $"inbox:{subscription.Name}:{message.Id}"
-            : $"inbox:{_keyPrefix}:{subscription.Name}:{message.Id}";
-
-        return new ValueTask<bool>(_messages.ContainsKey(id));
+        return new ValueTask<bool>(_messages.ContainsKey(CreateEntryKey(subscription, message.Id)));
     }
 
     /// <inheritdoc cref="IInbox.CleanupAsync"/>
@@ -150,6 +143,17 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
     /// Gets the number of entries currently held by the inbox.
     /// </summary>
     public int EntryCount => _messages.Count;
+
+    // Builds the key an inbox entry is stored, looked up and cleaned up by: the inbox
+    // prefix, the optional gateway key prefix, the subscription name and the message id.
+    // Every entry of this dictionary is an inbox entry, so the cleanup's filter on the
+    // prefix matches them all.
+    private string CreateEntryKey(ISubscription subscription, string messageId)
+    {
+        return _keyPrefix == null
+            ? $"inbox:{subscription.Name}:{messageId}"
+            : $"inbox:{_keyPrefix}:{subscription.Name}:{messageId}";
+    }
 
     // Removes the oldest entries, by their insertion time, once the entry limit is
     // exceeded. Removal failures are ignored: another flow — a rollback or a concurrent

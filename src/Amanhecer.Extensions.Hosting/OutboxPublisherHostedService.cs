@@ -17,8 +17,8 @@ namespace Amanhecer.Extensions.Hosting;
 
 /// <summary>
 /// Background service that drains every outbox registered on the gateways: it repeatedly
-/// loads messages that are still waiting to be published and posts them to the dispatcher,
-/// running one publish loop per outbox. Loaded entries are claimed for the configured
+/// loads messages that are still waiting to be published and posts each batch concurrently
+/// to the dispatcher, running one publish loop per outbox. Loaded entries are claimed for the configured
 /// visibility timeout, so a message is posted again only when its publish did not stick
 /// before the timeout lapses.
 /// </summary>
@@ -100,10 +100,10 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
 
         var dispatcher = provider.GetRequiredService<IDispatcher>();
         var timeProvider = provider.GetService<TimeProvider>() ?? TimeProvider.System;
-        var confirmingRoutingKeys = WirePublishConfirmations(outboxes);
+        var confirmingPublications = WirePublishConfirmations(outboxes, timeProvider);
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _backgroundTasks = outboxes
-            .Select(outbox => RunOutbox(outbox, dispatcher, timeProvider, confirmingRoutingKeys, _cancellationTokenSource.Token))
+            .Select(outbox => RunOutbox(outbox, dispatcher, timeProvider, confirmingPublications, _cancellationTokenSource.Token))
             .ToList();
 
         Logger.PublishStarted(logger, _backgroundTasks.Count());
@@ -115,15 +115,16 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
     /// one is only logged — its outbox entry stays claimed until the visibility timeout
     /// lapses, and the publish loop deposits and produces it again.
     /// </summary>
-    /// <returns>The routing keys whose producers confirm publishes, so the publish loop can
-    /// leave their entries to the confirmation events instead of marking them inline.</returns>
-    private ISet<string> WirePublishConfirmations(ISet<IOutbox> outboxes)
+    /// <returns>The outbox and publication pairs whose producers confirm publishes, so the
+    /// publish loop can leave their entries to confirmation events instead of completing inline.</returns>
+    private ISet<(IOutbox Outbox, string PublicationName)> WirePublishConfirmations(
+        ISet<IOutbox> outboxes, TimeProvider timeProvider)
     {
-        var confirmingRoutingKeys = new HashSet<string>();
+        var confirmingPublications = new HashSet<(IOutbox, string)>();
         var producerFinder = provider.GetService<IProducerFinder>();
         if (producerFinder == null)
         {
-            return confirmingRoutingKeys;
+            return confirmingPublications;
         }
 
         foreach (var gateway in provider.GetServices<IGateway>())
@@ -136,14 +137,21 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
                     continue;
                 }
 
-                confirmingRoutingKeys.Add(publication.RoutingKey);
+                confirmingPublications.Add((publication.Outbox, publication.Name));
                 var outbox = publication.Outbox;
 
                 // Marking is idempotent and the gateways are singletons reused across
                 // stop/start cycles, so a resubscription after a restart is harmless.
                 confirmingProducer.OnPublishedAsync += async confirmation =>
                 {
-                    await outbox.MarkAsPublishedAsync(confirmation.Message.Id, CancellationToken.None).AsTask();
+                    if (!confirmation.Message.Metadata.TryGetValue(MetadataName.OutboxEntryId, out var value)
+                        || value is not Guid entryId)
+                    {
+                        return;
+                    }
+
+                    await outbox.MarkAsPublishedAsync(
+                        entryId, timeProvider.GetUtcNow(), CancellationToken.None).AsTask();
                     PublishedCounter.Add(1, new KeyValuePair<string, object?>("amanhecer.outbox.name", outbox.GetType().Name));
                 };
 
@@ -156,7 +164,7 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
             }
         }
 
-        return confirmingRoutingKeys;
+        return confirmingPublications;
     }
 
     /// <summary>
@@ -181,7 +189,7 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
         IOutbox outbox,
         IDispatcher dispatcher,
         TimeProvider timeProvider,
-        ISet<string> confirmingRoutingKeys,
+        ISet<(IOutbox Outbox, string PublicationName)> confirmingPublications,
         CancellationToken cancellationToken)
     {
         var config = outbox.Configuration;
@@ -196,9 +204,11 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
             var pollDuration = Stopwatch.StartNew();
             try
             {
-                var invisibleUntil = timeProvider.GetUtcNow().Add(config.VisibilityTimeout);
+                var now = timeProvider.GetUtcNow();
+                var invisibleUntil = now.Add(config.VisibilityTimeout);
                 var batch = (await outbox
                     .GetMessagesToBePublishAsync(
+                        now,
                         invisibleUntil,
                         config.PublishBatchSize,
                         cancellationToken)).ToList();
@@ -206,37 +216,14 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
                 BatchSizeHistogram.Record(batch.Count, metricTags);
                 activity?.SetTag("amanhecer.outbox.batch.size", batch.Count);
 
-                foreach (var message in batch)
-                {
-                    try
-                    {
-                        await dispatcher.PostAsync(message, cancellationToken);
-
-                        // Producers with publish confirmation mark the entry through
-                        // OnPublishedAsync; marking here as well would delete the entry before
-                        // the broker acknowledged. Messages without a resolvable publication (or
-                        // whose producer reports no confirmations) are confirmed by the post
-                        // itself and marked inline.
-                        var routingKey = message.GetMetadata<IPublication>(MetadataName.Publication)?.RoutingKey;
-                        if (routingKey == null || !confirmingRoutingKeys.Contains(routingKey))
-                        {
-                            await outbox.MarkAsPublishedAsync(message.Id, cancellationToken);
-                            PublishedCounter.Add(1, metricTags);
-                        }
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception exception)
-                    {
-                        // Isolate the failure to the message: it stays claimed until its
-                        // visibility claim lapses and is then produced again, while the rest
-                        // of the batch is unaffected.
-                        PublishFailedCounter.Add(1, metricTags);
-                        Logger.MessagePublishFailed(logger, outboxName, message.Id, exception);
-                    }
-                }
+                await Task.WhenAll(batch.Select(entry => PublishEntryAsync(
+                    outbox,
+                    entry,
+                    dispatcher,
+                    timeProvider,
+                    confirmingPublications,
+                    metricTags,
+                    cancellationToken)));
 
                 await Task.Delay(config.PollingDelay, cancellationToken);
             }
@@ -266,6 +253,44 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
                 PollDurationHistogram.Record(pollDuration.Elapsed.TotalSeconds, metricTags);
                 activity?.Stop();
             }
+        }
+    }
+
+    private async Task PublishEntryAsync(
+        IOutbox outbox,
+        OutboxEntry entry,
+        IDispatcher dispatcher,
+        TimeProvider timeProvider,
+        ISet<(IOutbox Outbox, string PublicationName)> confirmingPublications,
+        KeyValuePair<string, object?>[] metricTags,
+        CancellationToken cancellationToken)
+    {
+        var message = entry.Message;
+        message.Metadata[MetadataName.OutboxEntryId] = entry.Id;
+
+        try
+        {
+            await dispatcher.PostAsync(message, cancellationToken);
+
+            // Producers with publish confirmation mark the entry through OnPublishedAsync;
+            // other messages are confirmed by the post itself.
+            if (!confirmingPublications.Contains((outbox, entry.PublicationName)))
+            {
+                await outbox.MarkAsPublishedAsync(
+                    entry.Id, timeProvider.GetUtcNow(), cancellationToken);
+                PublishedCounter.Add(1, metricTags);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            // The entry stays claimed until its visibility timeout lapses. Other entries
+            // published concurrently by this batch are unaffected.
+            PublishFailedCounter.Add(1, metricTags);
+            Logger.MessagePublishFailed(logger, outbox.GetType().Name, message.Id, exception);
         }
     }
 

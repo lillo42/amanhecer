@@ -26,6 +26,11 @@ public static class MetadataName
     /// to map the published message.
     /// </summary>
     public const string PublicationMessageMapper = "Amanhecer.Messaging.Publication.MessageMapper";
+
+    /// <summary>
+    /// The name of the metadata entry holding the identifier of the claimed outbox entry.
+    /// </summary>
+    public const string OutboxEntryId = "Amanhecer.Messaging.Outbox.EntryId";
     
     /// <summary>
     /// The name of the metadata entry holding the <see cref="Messaging.ISubscription"/> the

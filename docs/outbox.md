@@ -44,19 +44,19 @@ commits, so a rolled-back handling never publishes.
 ## The publisher
 
 A background publisher (`OutboxPublisherHostedService`, registered by `AddAmanhecerHost`)
-drains the outbox: it claims a batch, posts it to the transport, and marks the entries
-published. Two behaviours matter:
+drains the outbox: it claims a batch, posts the batch entries concurrently to the transport,
+and marks the entries published. `PublishBatchSize` therefore also bounds how many entries a
+single outbox loop can have in flight. Two behaviours matter:
 
 - **Claims are atomic.** The claim stamps the loaded entries invisible for the
   `VisibilityTimeout`, so concurrent publishers (several instances, several loops) do not
   claim the same entry while that timeout is active. When the timeout lapses, the entry can
   be claimed and posted again, including when the original publisher crashed or its publish
   is still running. Duplicates are therefore possible.
-- **Publish confirmation depends on retained publication metadata.** In-memory entries keep
-  that metadata, so producers that confirm publishes (RabbitMQ publisher confirms, Kafka
-  acks) mark the entry only on the broker's acknowledgement. PostgreSQL entries are restored
-  without publication metadata and are marked inline after the post; see
-  [Caveats and limits](#caveats-and-limits).
+- **Completion uses a stable entry id.** Every claimed entry carries a UUID and its
+  publication name. Producers that confirm publishes (RabbitMQ publisher confirms, Kafka
+  acks) mark that UUID published only on the broker's acknowledgement; other producers mark
+  it after a successful post. Completion stamps the application's UTC timestamp.
 
 ## Configuration
 
@@ -67,15 +67,15 @@ published. Two behaviours matter:
 | `VisibilityTimeout` | 1 minute | How long claimed entries stay invisible to other publishers before becoming eligible again. |
 | `PollingDelay` | 10 ms | Delay between publish polls; also the back-off after a failed poll. |
 | `PublishBatchSize` | 100 | Maximum messages claimed per poll. |
-| `Cleanup` | `null` (disabled) | Retention deletion of entries older than `RetentionPeriod`, including entries still pending publication: `DeleteBatchSize` (100), `DeleteBatchDelay` (1 minute), `RetentionPeriod` (1 day). |
+| `Cleanup` | `null` (disabled) | Retention deletion of published entries whose `published_at` is older than `RetentionPeriod`: `DeleteBatchSize` (100), `DeleteBatchDelay` (1 minute), `RetentionPeriod` (1 day). Pending entries are retained. |
 
 When cleanup is enabled and the outbox is attached through the host (`AddAmanhecerHost`),
 the `OutboxCleanHostedService` runs the deletion in batches.
 
-Publishing deletes an entry immediately. Deposit deduplication therefore lasts only while
-its pending entry remains: a repeated deposit is ignored while the original is pending, but
-depositing the same publication and message id after publication or cleanup inserts and
-publishes a new entry.
+Publishing stamps `published_at` and retains the entry for retention cleanup. Deposit
+deduplication applies while that entry remains in the store: a repeated deposit is ignored
+whether the original is pending or published. Cleanup removes published history and releases
+the deduplication key, so retain entries as long as duplicate deposits must be suppressed.
 
 ## In-memory outbox
 
@@ -91,18 +91,19 @@ discard pending messages and ends deduplication for the removed entries.
 The outbox is stored in one table in the configured schema (`public` by default) and table
 (`amanhecer_outbox` by default):
 
-- `message_id` and `publication_name`, primary key `(publication_name, message_id)` — the
-  constraint the deposit deduplication arbitrates on
-- `inserted_at` timestamptz — defaulting to the database's `clock_timestamp()`, indexed
-  (partially, on never-claimed entries) for the claim's ordering
+- `id` uuid — the stable entry identifier and primary key
+- `message_id` and `publication_name` — covered by a unique index that arbitrates deposit
+  deduplication until retention cleanup
+- `inserted_at` timestamptz — supplied by the application, indexed for pending claim ordering
 - `visible_timeout` timestamptz — the visibility claim stamped by the publisher
+- `published_at` timestamptz — the application publication timestamp, indexed for cleanup
 - `attempts` int — how often the entry was claimed
 - `payload` jsonb — the serialized message
 
 The claim runs as a single `UPDATE ... FOR UPDATE SKIP LOCKED`, so no lock table or
-advisory locks are needed. The claim runs on the **database's clock** (`clock_timestamp()`,
-not `now()`), so a long-running transaction does not hand rows over with a stale visibility
-window.
+advisory locks are needed. The application supplies both the current timestamp used to find
+expired claims and the new visibility deadline. Applications sharing an outbox should keep
+their clocks synchronized; duplicate claims remain possible when a deadline lapses.
 
 ### Provisioning
 
@@ -141,13 +142,12 @@ podman compose -f docker-compose-postgres.yaml up -d
 
 ## Caveats and limits
 
-- **Message metadata is not persisted.** Metadata (the publication stamp, the resolved
-  subscription) is process-local. A message loaded back from the store carries no
-  publication metadata, so the outbox publisher marks it published inline instead of
-  waiting for a broker confirmation.
+- **Message metadata is not persisted.** The publication object and resolved subscription
+  are process-local. Claimed entries separately retain the stable entry id and publication
+  name needed for completion and producer-confirmation routing.
 - **Publication order is not guaranteed.** Claims are selected oldest-first by
   `inserted_at`, but concurrent publisher loops and delayed retries can produce entries in a
   different order.
-- **Cleanup can discard pending messages.** Retention deletion applies to every remaining
-  entry older than `Cleanup.RetentionPeriod`, including entries that have never published.
-  At-least-once delivery applies only while an entry remains in the store.
+- **Retention covers published history only.** Cleanup deletes entries by `published_at`;
+  pending entries remain stored until they publish. At-least-once delivery still depends on
+  retaining the pending entry.

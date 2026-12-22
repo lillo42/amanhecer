@@ -66,7 +66,8 @@ retention in tests.
 The inbox is stored in one table in the configured schema (`public` by default) and table
 (`amanhecer_inbox` by default):
 
-- `message_id` and `subscription_name`, primary key `(subscription_name, message_id)` —
+- `id` uuid — the row's primary key
+- `message_id` and `subscription_name`, unique constraint `(subscription_name, message_id)` —
   the constraint the deduplication arbitrates on
 - `at` timestamptz — the processing instant, indexed for the cleanup batches
 - `payload` jsonb — the serialized message, in `Full` mode only

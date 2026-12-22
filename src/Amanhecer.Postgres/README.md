@@ -55,23 +55,23 @@ await new AmanhecerPostgresInboxProvisioner(inboxConfiguration).ProvisionAsync()
 await new AmanhecerPostgresOutboxProvisioner(outboxConfiguration).ProvisionAsync();
 ```
 
-The provisioners create the schema (when configured), the table and the indexes. The
-primary keys — `(subscription_name, message_id)` for the inbox, `(publication_name,
-message_id)` for the outbox — are the deduplication arbiters, so the stores are not correct
-without them.
+The provisioners create the schema (when configured), the table and the indexes. The inbox
+unique constraint `(subscription_name, message_id)` and the outbox unique index on
+`(publication_name, message_id)` entries are the deduplication arbiters.
 
 ### Schema contract
 
-**Inbox** (`amanhecer_inbox` by default): `message_id`, `subscription_name`, `at`
-timestamptz, `payload` jsonb (in `Full` mode), primary key `(subscription_name, message_id)`,
-index on `at` for the cleanup batches.
+**Inbox** (`amanhecer_inbox` by default): `id` uuid primary key, `message_id`,
+`subscription_name`, `at` timestamptz, `payload` jsonb (in `Full` mode), unique constraint
+`(subscription_name, message_id)`, index on `at` for the cleanup batches.
 
-**Outbox** (`amanhecer_outbox` by default): `message_id`, `publication_name`, `inserted_at`
-timestamptz (default `clock_timestamp()`), `visible_timeout` timestamptz, `attempts` int,
-`payload` jsonb, primary key `(publication_name, message_id)`, partial index on
-`inserted_at` for the claim of never-claimed entries. The claim runs as a single
-`UPDATE ... FOR UPDATE SKIP LOCKED` on the database's `clock_timestamp()`, so concurrent
-publishers never post the same message twice and no lock table is needed.
+**Outbox** (`amanhecer_outbox` by default): `id` uuid primary key, `message_id`,
+`publication_name`, `inserted_at`, `visible_timeout` and `published_at` timestamptz,
+`attempts` int, `payload` jsonb. A unique index deduplicates
+`(publication_name, message_id)` entries until cleanup. Other indexes cover pending claims and published
+retention cleanup. All timestamps come from the application. Claims run as a single
+`UPDATE ... FOR UPDATE SKIP LOCKED`, so concurrent publishers use disjoint claims while the
+visibility timeout is active.
 
 ## Behaviour
 
@@ -80,9 +80,9 @@ publishers never post the same message twice and no lock table is needed.
   handling releases the dedup claim. The deduplication window is the retention period.
 - **Outbox** — deposited entries become visible to the publisher only when their
   transaction commits; claims lapse after the `VisibilityTimeout`, so a crashed publisher's
-  messages are produced again (at-least-once: a publish may run twice, never zero times).
-  Publishing a message deletes its entry; retention cleanup arbitrates how long the table
-  grows.
+  messages are produced again (at-least-once: duplicates are possible). Publishing stamps
+  `published_at`; retention cleanup later removes entries older than the configured window,
+  while pending entries remain stored.
 
 For the full semantics, the configuration reference and the caveats, see
 [inbox](https://github.com/lillo42/amanhecer/blob/main/docs/inbox.md) and

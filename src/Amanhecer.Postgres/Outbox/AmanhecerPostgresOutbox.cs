@@ -19,9 +19,9 @@ namespace Amanhecer.Postgres.Outbox;
 
 /// <summary>
 /// An <see cref="AmanhecerRdsOutbox"/> backed by PostgreSQL. Deposits are inserted with
-/// <c>ON CONFLICT DO NOTHING</c> into a table keyed by
-/// <c>(publication_name, message_id)</c>, so a message deposited twice within its
-/// retention window is stored once and reported as
+/// <c>ON CONFLICT DO NOTHING</c> with a unique index on
+/// <c>(publication_name, message_id)</c> entries, so a message deposited twice before its
+/// previous entry is cleaned up is stored once and reported as
 /// <see cref="OutboxStoreResponse.AlreadyInserted"/>; the unique-constraint violation is
 /// still caught as a safety net. Claims run as a single
 /// <c>UPDATE ... FOR UPDATE SKIP LOCKED</c> statement, so concurrent publish loops never
@@ -33,21 +33,14 @@ namespace Amanhecer.Postgres.Outbox;
 /// <remarks>
 /// The outbox table must exist in the configured schema (or be created by an
 /// <see cref="AmanhecerPostgresOutboxProvisioner"/>). It must define the
-/// primary key <c>(publication_name, message_id)</c> — the constraint the deposit
-/// deduplication arbitrates on — and the columns <c>inserted_at timestamptz NOT NULL
-/// DEFAULT clock_timestamp()</c>, <c>visible_timeout timestamptz NULL</c>,
-/// <c>attempts int NOT NULL DEFAULT 0</c> and <c>payload jsonb NULL</c>.
+/// primary key <c>id</c>, a unique index on pending <c>(publication_name, message_id)</c>
+/// entries, and application-supplied timestamps for deposit, claim expiry and publication.
+/// Published entries remain in the table until retention cleanup removes them by
+/// <c>published_at</c>. Pending entries are never removed by retention cleanup.
 ///
-/// The claim runs on the database's <c>clock_timestamp()</c>, not <c>now()</c>:
-/// <c>now()</c> is pinned to the transaction start, so a claim transaction that runs long
-/// would treat entries whose claim lapsed while it ran as still invisible. The clock is
-/// the database's, so the schema's <c>inserted_at</c> default and the claim predicate
-/// agree on a single source of time.
-///
-/// The message metadata (the publication stamp set on deposit) is local to the process
-/// and is not persisted: a message loaded from the store carries no
-/// <see cref="MetadataName.Publication"/> metadata, so the outbox publisher marks it
-/// published inline instead of waiting for a producer confirmation.
+/// The publication stamp itself remains process-local, but each claimed entry carries its
+/// publication name and stable entry id, allowing the publisher to route confirmations to
+/// the correct stored entry.
 /// </remarks>
 public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration configuration)
     : AmanhecerRdsOutbox(configuration), IProvisionableStore
@@ -113,8 +106,10 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         }
 
         var command = npgsqlConnection.CreateCommand();
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Id", Value = Uuid.NewGuid() });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@MessageId", Value = message.Id });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@PublicationName", Value = publication.Name });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@InsertedAt", Value = DateTimeOffset.UtcNow });
         command.Parameters.Add(new NpgsqlParameter
         {
             ParameterName = "@Payload",
@@ -126,11 +121,12 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         return command;
     }
 
-    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateClaimCommand(IRdsTransaction,System.DateTimeOffset,int)"/>
+    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateClaimCommand(IRdsTransaction,System.DateTimeOffset,System.DateTimeOffset,int)"/>
     protected override DbCommand CreateClaimCommand(IRdsTransaction transaction,
-        DateTimeOffset invisibleUntil, int batchSize)
+        DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize)
     {
         var command = CreateNpgsqlCommand(transaction);
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Now", Value = now });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@InvisibleUntil", Value = invisibleUntil });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@BatchSize", Value = batchSize });
         command.CommandText = string.Format(Claim, GetSchema(), GetTable());
@@ -138,11 +134,13 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         return command;
     }
 
-    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateMarkPublishedCommand(IRdsTransaction,string)"/>
-    protected override DbCommand CreateMarkPublishedCommand(IRdsTransaction transaction, string messageId)
+    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateMarkPublishedCommand(IRdsTransaction,System.Guid,System.DateTimeOffset)"/>
+    protected override DbCommand CreateMarkPublishedCommand(
+        IRdsTransaction transaction, Guid id, DateTimeOffset publishedAt)
     {
         var command = CreateNpgsqlCommand(transaction);
-        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@MessageId", Value = messageId });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Id", Value = id });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@PublishedAt", Value = publishedAt });
         command.CommandText = string.Format(MarkPublished, GetSchema(), GetTable());
 
         return command;
@@ -171,7 +169,10 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         {
             SqlState: PostgresErrorCodes.UniqueViolation,
             ConstraintName: var constraintName
-        } && string.Equals(constraintName, $"{GetTable()}_pkey", StringComparison.Ordinal);
+        } && string.Equals(
+            constraintName,
+            PostgresStoreNames.Create(GetTable(), "publication_message_key"),
+            StringComparison.Ordinal);
     }
 
     // Creates a command on the transaction's connection and validates the connection is
@@ -196,7 +197,8 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
 
     private const string Deposit =
         """
-        INSERT INTO "{0}"."{1}"("message_id", "publication_name", "payload") VALUES (@MessageId, @PublicationName, @Payload)
+        INSERT INTO "{0}"."{1}"("id", "message_id", "publication_name", "inserted_at", "payload")
+            VALUES (@Id, @MessageId, @PublicationName, @InsertedAt, @Payload)
             ON CONFLICT ("publication_name", "message_id") DO NOTHING;
         """;
 
@@ -205,17 +207,20 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         UPDATE "{0}"."{1}" SET "visible_timeout" = @InvisibleUntil, "attempts" = "attempts" + 1
             WHERE ctid IN (
                 SELECT ctid FROM "{0}"."{1}"
-                    WHERE "visible_timeout" IS NULL OR "visible_timeout" <= clock_timestamp()
+                    WHERE "published_at" IS NULL
+                        AND ("visible_timeout" IS NULL OR "visible_timeout" <= @Now)
                     ORDER BY "inserted_at"
                     LIMIT @BatchSize
                     FOR UPDATE SKIP LOCKED
             )
-            RETURNING "message_id", "payload";
+            RETURNING "id", "publication_name", "attempts", "payload";
         """;
 
     private const string MarkPublished =
         """
-        DELETE FROM "{0}"."{1}" WHERE "message_id" = @MessageId;
+        UPDATE "{0}"."{1}"
+            SET "published_at" = @PublishedAt, "visible_timeout" = NULL
+            WHERE "id" = @Id AND "published_at" IS NULL;
         """;
 
     private const string Cleanup =
@@ -223,7 +228,7 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         DELETE FROM "{0}"."{1}"
             WHERE ctid IN (
                 SELECT ctid FROM "{0}"."{1}"
-                    WHERE "inserted_at" < @Before
+                    WHERE "published_at" IS NOT NULL AND "published_at" < @Before
                     LIMIT @BatchSize
             );
         """;

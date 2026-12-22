@@ -40,12 +40,12 @@ public class AmanhecerPostgresProvisionerTests
             await depositTransaction.CommitAsync();
             await DisposeAsync(depositTransaction);
 
-            var claimed = await outbox.GetMessagesToBePublishAsync(
-                DateTimeOffset.UtcNow.AddMinutes(1), 10);
+            var claimed = (await outbox.GetMessagesToBePublishAsync(
+                DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), 10)).ToList();
 
-            await Assert.That(claimed.Select(m => m.Id)).Contains("tests.message");
+            await Assert.That(claimed.Select(entry => entry.Message.Id)).Contains("tests.message");
 
-            await outbox.MarkAsPublishedAsync("tests.message");
+            await outbox.MarkAsPublishedAsync(claimed.Single().Id, DateTimeOffset.UtcNow);
         }
         finally
         {

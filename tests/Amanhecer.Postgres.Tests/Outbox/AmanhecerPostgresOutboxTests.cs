@@ -44,15 +44,19 @@ public class AmanhecerPostgresOutboxTests : OutboxTests<AmanhecerPostgresOutbox>
         await DepositAsync(fixture, "tests.first");
         await DepositAsync(fixture, "tests.second");
         await DepositAsync(fixture, "tests.third");
+        var now = DateTimeOffset.UtcNow;
         await fixture.ExecuteAsync(
-            "UPDATE {Table} SET \"inserted_at\" = clock_timestamp() - interval '3 minutes' WHERE \"message_id\" = 'tests.third';"
-            + "UPDATE {Table} SET \"inserted_at\" = clock_timestamp() - interval '2 minutes' WHERE \"message_id\" = 'tests.first';"
-            + "UPDATE {Table} SET \"inserted_at\" = clock_timestamp() - interval '1 minute' WHERE \"message_id\" = 'tests.second';");
+            "UPDATE {Table} SET \"inserted_at\" = @ThirdAt WHERE \"message_id\" = 'tests.third';"
+            + "UPDATE {Table} SET \"inserted_at\" = @FirstAt WHERE \"message_id\" = 'tests.first';"
+            + "UPDATE {Table} SET \"inserted_at\" = @SecondAt WHERE \"message_id\" = 'tests.second';",
+            new NpgsqlParameter("@ThirdAt", now.AddMinutes(-3)),
+            new NpgsqlParameter("@FirstAt", now.AddMinutes(-2)),
+            new NpgsqlParameter("@SecondAt", now.AddMinutes(-1)));
 
         var messages = await fixture.Outbox.GetMessagesToBePublishAsync(
-            DateTimeOffset.UtcNow.AddMinutes(1), 10);
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), 10);
 
-        await Assert.That(messages.Select(message => message.Id).ToArray())
+        await Assert.That(messages.Select(entry => entry.Message.Id).ToArray())
             .IsEquivalentTo(new[] { "tests.third", "tests.first", "tests.second" });
     }
 
@@ -63,7 +67,7 @@ public class AmanhecerPostgresOutboxTests : OutboxTests<AmanhecerPostgresOutbox>
         await DepositAsync(fixture, "tests.message");
         var invisibleUntil = DateTimeOffset.UtcNow.AddMinutes(1);
 
-        await fixture.Outbox.GetMessagesToBePublishAsync(invisibleUntil, 10);
+        await fixture.Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow, invisibleUntil, 10);
 
         await Assert.That(await fixture.ReadColumnAsync("attempts", "tests.message")).IsEqualTo(1);
         await Assert.That(ToDateTimeOffset(await fixture.ReadColumnAsync("visible_timeout", "tests.message")))
@@ -78,13 +82,13 @@ public class AmanhecerPostgresOutboxTests : OutboxTests<AmanhecerPostgresOutbox>
         await DepositAsync(fixture, "tests.second");
         var invisibleUntil = DateTimeOffset.UtcNow.AddMinutes(1);
 
-        var firstBatch = await fixture.Outbox.GetMessagesToBePublishAsync(invisibleUntil, 1);
-        var secondBatch = await fixture.Outbox.GetMessagesToBePublishAsync(invisibleUntil, 1);
-        var thirdBatch = await fixture.Outbox.GetMessagesToBePublishAsync(invisibleUntil, 1);
+        var firstBatch = await fixture.Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow, invisibleUntil, 1);
+        var secondBatch = await fixture.Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow, invisibleUntil, 1);
+        var thirdBatch = await fixture.Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow, invisibleUntil, 1);
 
-        await Assert.That(firstBatch.Select(message => message.Id).ToArray()).Count().IsEqualTo(1);
-        await Assert.That(secondBatch.Select(message => message.Id).ToArray()).Count().IsEqualTo(1);
-        await Assert.That(firstBatch.Select(message => message.Id).Intersect(secondBatch.Select(message => message.Id))).IsEmpty();
+        await Assert.That(firstBatch.Select(entry => entry.Message.Id).ToArray()).Count().IsEqualTo(1);
+        await Assert.That(secondBatch.Select(entry => entry.Message.Id).ToArray()).Count().IsEqualTo(1);
+        await Assert.That(firstBatch.Select(entry => entry.Message.Id).Intersect(secondBatch.Select(entry => entry.Message.Id))).IsEmpty();
         await Assert.That(thirdBatch).IsEmpty();
     }
 
@@ -95,15 +99,32 @@ public class AmanhecerPostgresOutboxTests : OutboxTests<AmanhecerPostgresOutbox>
         await DepositAsync(fixture, "tests.message");
         var invisibleUntil = DateTimeOffset.UtcNow.AddMinutes(1);
 
-        var firstBatch = await fixture.Outbox.GetMessagesToBePublishAsync(invisibleUntil, 10);
+        var firstBatch = await fixture.Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow, invisibleUntil, 10);
         await Assert.That(firstBatch).Count().IsEqualTo(1);
         await fixture.ExecuteAsync(
-            "UPDATE {Table} SET \"visible_timeout\" = clock_timestamp() - interval '1 minute';");
+            "UPDATE {Table} SET \"visible_timeout\" = @ExpiredAt;",
+            new NpgsqlParameter("@ExpiredAt", DateTimeOffset.UtcNow.AddMinutes(-1)));
 
-        var secondBatch = await fixture.Outbox.GetMessagesToBePublishAsync(invisibleUntil, 10);
+        var secondBatch = await fixture.Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow, invisibleUntil, 10);
 
-        await Assert.That(secondBatch.Select(message => message.Id)).Contains("tests.message");
+        await Assert.That(secondBatch.Select(entry => entry.Message.Id)).Contains("tests.message");
         await Assert.That(await fixture.ReadColumnAsync("attempts", "tests.message")).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task When_Marking_As_Published_Should_Record_The_Application_Timestamp()
+    {
+        var fixture = PostgresFixture;
+        await DepositAsync(fixture, "tests.message");
+        var entry = (await fixture.Outbox.GetMessagesToBePublishAsync(
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
+        var publishedAt = DateTimeOffset.UtcNow;
+
+        await fixture.Outbox.MarkAsPublishedAsync(entry.Id, publishedAt);
+
+        await Assert.That(ToDateTimeOffset(await fixture.ReadColumnAsync("published_at", "tests.message")))
+            .IsEqualTo(TruncateToMicroseconds(publishedAt));
+        await Assert.That(await fixture.ReadColumnAsync("visible_timeout", "tests.message")).IsNull();
     }
 
     [Test]

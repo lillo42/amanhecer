@@ -30,22 +30,31 @@ public interface IOutbox
     /// <paramref name="batchSize"/> per call, so a publisher can drain the outbox to
     /// the transport and only then remove the entries.
     /// </summary>
+    /// <param name="now">The current application time used to find expired claims.</param>
     /// <param name="invisibleUntil">The instant until the loaded entries become invisible
     /// to other publishers, so concurrent publish loops do not load and post the same
     /// message twice. Past that instant an entry that was never confirmed published
     /// becomes eligible again.</param>
     /// <param name="batchSize">The maximum number of messages to load in this call.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
-    /// <returns>The messages recorded in the outbox that have not been published yet.</returns>
-    ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil, int batchSize, CancellationToken cancellationToken = default);
+    /// <returns>The unpublished entries claimed by this call.</returns>
+    ValueTask<IEnumerable<OutboxEntry>> GetMessagesToBePublishAsync(
+        DateTimeOffset now,
+        DateTimeOffset invisibleUntil,
+        int batchSize,
+        CancellationToken cancellationToken = default);
     
     /// <summary>
-    /// Confirms the message was published, so its entry is no longer loaded by
+    /// Confirms the entry was published, so it is no longer loaded by
     /// <see cref="GetMessagesToBePublishAsync"/> and is left to the retention cleanup.
     /// </summary>
-    /// <param name="messageId">The id of the message that was published.</param>
+    /// <param name="id">The stable identifier of the claimed outbox entry.</param>
+    /// <param name="publishedAt">The application timestamp to record for publication.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
-    ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default);
+    ValueTask MarkAsPublishedAsync(
+        Guid id,
+        DateTimeOffset publishedAt,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Records the message in the outbox within the given transaction.
@@ -58,8 +67,8 @@ public interface IOutbox
     ValueTask<OutboxStoreResponse> DepositAsync(Message message, ITransaction transaction, CancellationToken cancellationToken = default);
     
     /// <summary>
-    /// Deletes outbox entries older than <paramref name="before"/>, removing at most
-    /// <paramref name="batchSize"/> entries per call.
+    /// Deletes published outbox entries whose publication timestamp is older than
+    /// <paramref name="before"/>, removing at most <paramref name="batchSize"/> entries per call.
     /// </summary>
     /// <param name="before">The instant before which entries become eligible for deletion.</param>
     /// <param name="batchSize">The maximum number of entries to remove in this call.</param>

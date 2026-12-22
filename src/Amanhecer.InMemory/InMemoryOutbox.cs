@@ -13,44 +13,38 @@ using Amanhecer.Abstractions.Messaging.Transactions;
 namespace Amanhecer.InMemory;
 
 /// <summary>
-/// An in-memory <see cref="IOutbox"/> that records published messages in a concurrent
-/// dictionary. Intended for testing and single-process scenarios. Entries are keyed by
-/// publication and message id, so a message deposited twice within its retention window
-/// is stored once.
+/// An in-memory <see cref="IOutbox"/> that records outgoing messages. Intended for testing
+/// and single-process scenarios. Each entry has a stable identifier, and deduplication
+/// applies until the publication and message id's previous entry is cleaned up.
 /// </summary>
-/// <param name="keyPrefix">An optional prefix for the outbox entry keys, typically the
+/// <param name="keyPrefix">An optional prefix for the outbox deduplication keys, typically the
 /// name of the gateway the outbox is wired to, so the same publication name on different
 /// gateways deduplicates independently. <c>null</c> or empty keys the entries by the
 /// publication and message id alone; the default is <c>null</c>.</param>
-/// <param name="entryLimit">The maximum number of entries kept in the outbox, as a safety
-/// net for when no retention cleanup is configured. <c>-1</c> disables the limit; the
-/// default is <c>-1</c>.</param>
-/// <param name="timeProvider">The time provider used to stamp the outbox entries. Pass a
-/// fake to make the retention behaviour deterministic in tests; the default is
+/// <param name="entryLimit">The maximum number of entries kept in the outbox, as a safety net
+/// for when no retention cleanup is configured. <c>-1</c> disables the limit; the default is
+/// <c>-1</c>.</param>
+/// <param name="timeProvider">The time provider used to stamp deposited entries. Pass a fake to
+/// make retention behaviour deterministic in tests; the default is
 /// <see cref="TimeProvider.System"/>.</param>
 public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeProvider? timeProvider = null) : IOutbox
 {
-    /// <summary>
-    /// The fraction of the entry limit removed per compaction, so the compaction buys
-    /// headroom instead of running on every insert once the limit is reached.
-    /// </summary>
     private const int CompactionBatchFraction = 8;
 
-    /// <summary>
-    /// A recorded outbox entry: the message waiting to be published, the instant it was
-    /// deposited at, and — once claimed by a publisher — the instant until it stays
-    /// invisible to other publishers.
-    /// </summary>
-    /// <param name="Message">The message waiting to be published.</param>
-    /// <param name="DepositedAt">The instant the entry was deposited at, used by the
-    /// retention cleanup.</param>
-    /// <param name="InvisibleUntil">The instant until the entry is claimed by a
-    /// publisher; <c>null</c> while the entry has never been claimed.</param>
-    private sealed record OutboxEntry(Message Message, DateTimeOffset DepositedAt, DateTimeOffset? InvisibleUntil = null);
+    private sealed record StoredEntry(
+        Guid Id,
+        string DeduplicationKey,
+        string PublicationName,
+        Message Message,
+        DateTimeOffset DepositedAt,
+        DateTimeOffset? InvisibleUntil = null,
+        DateTimeOffset? PublishedAt = null,
+        int Attempts = 0);
 
     private readonly string? _keyPrefix = string.IsNullOrEmpty(keyPrefix) ? null : keyPrefix;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-    private readonly ConcurrentDictionary<string, OutboxEntry> _messages = [];
+    private readonly ConcurrentDictionary<string, StoredEntry> _messages = [];
+    private readonly object _sync = new();
 
     private readonly int _entryLimit = entryLimit >= -1
         ? entryLimit
@@ -68,85 +62,87 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
     public OutboxConfiguration Configuration { get; set; } = new();
 
     /// <inheritdoc cref="IOutbox.GetMessagesToBePublishAsync"/>
-    /// <remarks>
-    /// Each loaded entry is claimed until <paramref name="invisibleUntil"/>, so
-    /// concurrent publish loops skip it. The claims live in memory only: a message whose
-    /// publish failed becomes eligible again once the claim lapses.
-    /// </remarks>
-    public ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil, int batchSize,
+    public ValueTask<IEnumerable<OutboxEntry>> GetMessagesToBePublishAsync(
+        DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var now = _timeProvider.GetUtcNow();
-        var messages = new List<Message>();
+        var entries = new List<OutboxEntry>();
 
-        foreach (var keyValuePair in _messages.ToArray())
+        lock (_sync)
         {
-            if (messages.Count >= batchSize)
+            foreach (var keyValuePair in _messages.OrderBy(item => item.Value.DepositedAt))
             {
-                break;
-            }
+                if (entries.Count >= batchSize)
+                {
+                    break;
+                }
 
-            var entry = keyValuePair.Value;
-            if (entry.InvisibleUntil > now)
-            {
-                continue;
-            }
+                var entry = keyValuePair.Value;
+                if (entry.PublishedAt != null || entry.InvisibleUntil > now)
+                {
+                    continue;
+                }
 
-            // Claim the entry for this publisher: a concurrent loop sees the claim and
-            // skips the entry until it lapses, so the message is not posted twice.
-            if (_messages.TryUpdate(keyValuePair.Key, entry with { InvisibleUntil = invisibleUntil }, entry))
-            {
-                messages.Add(entry.Message);
+                var claimed = entry with
+                {
+                    InvisibleUntil = invisibleUntil,
+                    Attempts = entry.Attempts + 1
+                };
+                _messages[keyValuePair.Key] = claimed;
+                entries.Add(new OutboxEntry(
+                    claimed.Id, claimed.PublicationName, claimed.Attempts, claimed.Message));
             }
         }
 
-        return new ValueTask<IEnumerable<Message>>(messages);
+        return new ValueTask<IEnumerable<OutboxEntry>>(entries);
     }
 
     /// <inheritdoc cref="IOutbox.DepositAsync"/>
-    /// <remarks>
-    /// The inserted entry is tracked by the given <see cref="InMemoryTransaction"/>, so a
-    /// rolled-back publish releases the dedup claim and the message is deposited again on
-    /// the next attempt. A message already recorded stays recorded — the first writer
-    /// wins, as with the relational outboxes.
-    /// </remarks>
     public ValueTask<OutboxStoreResponse> DepositAsync(Message message, ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var inMemoryTransaction = ValidateTransaction(transaction);
-
         var publication = message.GetRequiredMetadata<IPublication>(MetadataName.Publication);
-
-        var id = _keyPrefix == null
+        var deduplicationKey = _keyPrefix == null
             ? $"outbox:{publication.Name}:{message.Id}"
             : $"outbox:{_keyPrefix}:{publication.Name}:{message.Id}";
 
-        if (_messages.TryAdd(id, new OutboxEntry(message, _timeProvider.GetUtcNow())))
+        lock (_sync)
         {
-            inMemoryTransaction.TrackInsert(id);
-            CompactToLimit();
+            if (_messages.Values.Any(entry => entry.DeduplicationKey == deduplicationKey))
+            {
+                return new ValueTask<OutboxStoreResponse>(OutboxStoreResponse.AlreadyInserted);
+            }
 
-            return new ValueTask<OutboxStoreResponse>(OutboxStoreResponse.Inserted);
+            var id = Guid.NewGuid();
+            var storageKey = $"outbox:{id:N}";
+            _messages[storageKey] = new StoredEntry(
+                id,
+                deduplicationKey,
+                publication.Name,
+                message,
+                _timeProvider.GetUtcNow());
+            inMemoryTransaction.TrackInsert(storageKey);
+            CompactToLimit();
         }
 
-        return new ValueTask<OutboxStoreResponse>(OutboxStoreResponse.AlreadyInserted);
+        return new ValueTask<OutboxStoreResponse>(OutboxStoreResponse.Inserted);
     }
 
     /// <inheritdoc cref="IOutbox.MarkAsPublishedAsync"/>
-    /// <remarks>
-    /// Removes the entries of the message, so it is not loaded again. The removal is
-    /// applied to memory immediately and participates in no transaction.
-    /// </remarks>
-    public ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default)
+    public ValueTask MarkAsPublishedAsync(
+        Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        foreach (var keyValuePair in _messages.ToArray())
+        var key = $"outbox:{id:N}";
+
+        lock (_sync)
         {
-            if (string.Equals(keyValuePair.Value.Message.Id, messageId, StringComparison.Ordinal))
+            if (_messages.TryGetValue(key, out var entry) && entry.PublishedAt == null)
             {
-                _messages.TryRemove(keyValuePair.Key, out _);
+                _messages[key] = entry with { PublishedAt = publishedAt, InvisibleUntil = null };
             }
         }
 
@@ -155,9 +151,8 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
 
     /// <inheritdoc cref="IOutbox.CleanupAsync"/>
     /// <remarks>
-    /// The transaction is validated but otherwise ignored: the deletion is applied to
-    /// memory immediately, so it participates in no commit or rollback. Removing an entry
-    /// a later rollback would release is harmless — the removal is idempotent.
+    /// The transaction is validated but otherwise ignored: deletion is applied immediately.
+    /// Only entries published before the cutoff are removed; pending entries are retained.
     /// </remarks>
     public ValueTask CleanupAsync(DateTimeOffset before, int batchSize, ITransaction transaction,
         CancellationToken cancellationToken = default)
@@ -165,18 +160,21 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
         cancellationToken.ThrowIfCancellationRequested();
         ValidateTransaction(transaction);
 
-        foreach (var keyValuePair in _messages.ToArray())
+        lock (_sync)
         {
-            if (batchSize <= 0)
+            foreach (var keyValuePair in _messages
+                         .Where(item => item.Value.PublishedAt < before)
+                         .OrderBy(item => item.Value.PublishedAt))
             {
-                break;
-            }
+                if (batchSize <= 0)
+                {
+                    break;
+                }
 
-            if (keyValuePair.Value.DepositedAt < before
-                && keyValuePair.Key.StartsWith("outbox")
-                && _messages.TryRemove(keyValuePair.Key, out _))
-            {
-                batchSize--;
+                if (_messages.TryRemove(keyValuePair.Key, out _))
+                {
+                    batchSize--;
+                }
             }
         }
 
@@ -184,25 +182,21 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
     }
 
     /// <summary>
-    /// Removes an outbox entry directly, bypassing the retention rules. Used by
-    /// <see cref="InMemoryTransaction.RollbackAsync"/> to release the entries inserted
-    /// under the rolled-back transaction.
+    /// Removes an inserted entry during transaction rollback.
     /// </summary>
-    /// <param name="key">The key of the entry to remove.</param>
-    /// <returns><c>true</c> when the entry was removed by this call.</returns>
     internal bool TryRemoveEntry(string key)
     {
-        return _messages.TryRemove(key, out _);
+        lock (_sync)
+        {
+            return _messages.TryRemove(key, out _);
+        }
     }
 
     /// <summary>
-    /// Gets the number of entries currently held by the outbox.
+    /// Gets the number of pending and published entries currently held by the outbox.
     /// </summary>
     public int EntryCount => _messages.Count;
 
-    // Removes the oldest entries, by their deposit time, once the entry limit is exceeded.
-    // Removal failures are ignored: another flow — a rollback, a mark-as-published or a
-    // concurrent compaction — may have removed an entry first.
     private void CompactToLimit()
     {
         if (_entryLimit <= 0)
@@ -234,7 +228,7 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
         {
             throw new ArgumentException(
                 $"The transaction must be an '{nameof(InMemoryTransaction)}', but got " +
-                $"'{transaction.GetType().Name}'. Ensure the inbox is used with a transaction " +
+                $"'{transaction.GetType().Name}'. Ensure the outbox is used with a transaction " +
                 "begun by its transaction manager.",
                 nameof(transaction));
         }

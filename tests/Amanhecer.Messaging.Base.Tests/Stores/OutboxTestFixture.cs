@@ -47,4 +47,6 @@ public abstract class OutboxTestFixture<TOutbox>(TOutbox outbox) : StoreTestFixt
     }
 
     public abstract ValueTask DepositAtAsync(Message message, DateTimeOffset depositedAt);
+
+    public abstract ValueTask<int> CountEntriesAsync();
 }

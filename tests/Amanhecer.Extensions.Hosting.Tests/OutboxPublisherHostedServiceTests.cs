@@ -95,7 +95,7 @@ public class OutboxPublisherHostedServiceTests
         var fetch = outbox.FetchCalls.First();
 
         await _dispatcher.Received(1).PostAsync(message, Arg.Any<CancellationToken>());
-        await Assert.That(marked).Contains(message.Id);
+        await Assert.That(marked).Contains(GetOutboxEntryId(message));
         await Assert.That(fetch.InvisibleUntil)
             .IsGreaterThan(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await Assert.That(fetch.BatchSize).IsEqualTo(outbox.Configuration.PublishBatchSize);
@@ -108,6 +108,7 @@ public class OutboxPublisherHostedServiceTests
     {
         var outbox = new FakeOutbox();
         var publication = Substitute.For<IPublication>();
+        publication.Name.Returns("orders-publication");
         publication.RoutingKey.Returns("orders");
         publication.Outbox.Returns(outbox);
         var message = CreateMessageWithPublication(publication);
@@ -131,7 +132,7 @@ public class OutboxPublisherHostedServiceTests
         await confirmingProducer.PublishConfirmed(message);
 
         var markedAfter = outbox.MarkedPublished.ToArray();
-        await Assert.That(markedAfter).Contains(message.Id);
+        await Assert.That(markedAfter).Contains(GetOutboxEntryId(message));
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -141,6 +142,7 @@ public class OutboxPublisherHostedServiceTests
     {
         var outbox = new FakeOutbox();
         var publication = Substitute.For<IPublication>();
+        publication.Name.Returns("orders-publication");
         publication.RoutingKey.Returns("orders");
         publication.Outbox.Returns(outbox);
         var message = CreateMessageWithPublication(publication);
@@ -165,6 +167,47 @@ public class OutboxPublisherHostedServiceTests
     }
 
     [Test]
+    public async Task When_A_Batch_Has_Multiple_Messages_Should_Publish_Them_In_Parallel()
+    {
+        var outbox = new FakeOutbox();
+        var first = CreateMessageWithPublication(Substitute.For<IPublication>());
+        var second = CreateMessageWithPublication(Substitute.For<IPublication>());
+        outbox.PendingBatches.Enqueue([first, second]);
+
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _dispatcher.PostAsync(first, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                firstStarted.TrySetResult();
+                return new ValueTask(secondStarted.Task);
+            });
+        _dispatcher.PostAsync(second, Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                secondStarted.TrySetResult();
+                return new ValueTask(firstStarted.Task);
+            });
+
+        var gateway = Substitute.For<IGateway>();
+        gateway.Outbox.Returns(outbox);
+        gateway.Publications.Returns([]);
+        var service = CreateServiceWithProducerFinder(_dispatcher, _producerFinder, gateway);
+
+        await service.StartAsync(CancellationToken.None);
+        var bothStarted = Task.WhenAll(firstStarted.Task, secondStarted.Task);
+        var completed = await Task.WhenAny(bothStarted, Task.Delay(1000));
+        firstStarted.TrySetResult();
+        secondStarted.TrySetResult();
+        await bothStarted;
+        await service.StopAsync(CancellationToken.None);
+
+        await Assert.That(completed).IsEqualTo(bothStarted);
+        await Assert.That(outbox.MarkedPublished).Contains(GetOutboxEntryId(first));
+        await Assert.That(outbox.MarkedPublished).Contains(GetOutboxEntryId(second));
+    }
+
+    [Test]
     public async Task When_A_Message_Fails_To_Publish_Should_Continue_With_The_Rest_Of_The_Batch()
     {
         var outbox = new FakeOutbox();
@@ -185,8 +228,8 @@ public class OutboxPublisherHostedServiceTests
 
         await _dispatcher.Received(1).PostAsync(succeeding, Arg.Any<CancellationToken>());
         var marked = outbox.MarkedPublished.ToArray();
-        await Assert.That(marked).Contains(succeeding.Id);
-        await Assert.That(marked).DoesNotContain(failing.Id);
+        await Assert.That(marked).Contains(GetOutboxEntryId(succeeding));
+        await Assert.That(marked).DoesNotContain(GetOutboxEntryId(failing));
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -228,6 +271,11 @@ public class OutboxPublisherHostedServiceTests
         await service.StopAsync(CancellationToken.None);
 
         await Assert.That(outbox.FetchCalls.Count).IsGreaterThan(0);
+    }
+
+    private static Guid GetOutboxEntryId(Message message)
+    {
+        return (Guid)message.Metadata[MetadataName.OutboxEntryId]!;
     }
 
     private sealed class MutableTimeProvider : TimeProvider

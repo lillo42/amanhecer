@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions;
+using Amanhecer.Abstractions.Extensions;
 using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Outboxes;
 using Amanhecer.Abstractions.Messaging.Transactions;
@@ -107,13 +108,13 @@ internal sealed class FakeOutbox : IOutbox
     public ConcurrentQueue<IEnumerable<Message>> PendingBatches => _batches;
 
     /// <summary>Gets the fetch calls recorded so far.</summary>
-    public List<(DateTimeOffset InvisibleUntil, int BatchSize)> FetchCalls { get; } = [];
+    public List<(DateTimeOffset Now, DateTimeOffset InvisibleUntil, int BatchSize)> FetchCalls { get; } = [];
 
     /// <summary>Gets the deposits recorded so far.</summary>
     public List<(Message Message, ITransaction Transaction)> Deposits { get; } = [];
 
-    /// <summary>Gets the message ids marked published so far.</summary>
-    public List<string> MarkedPublished { get; } = [];
+    /// <summary>Gets the outbox entry ids marked published so far.</summary>
+    public List<Guid> MarkedPublished { get; } = [];
 
     /// <summary>Gets the cleanups recorded so far.</summary>
     public List<(DateTimeOffset Before, int BatchSize, ITransaction Transaction)> Cleanups { get; } = [];
@@ -127,10 +128,11 @@ internal sealed class FakeOutbox : IOutbox
     /// <summary>Gets or sets an exception thrown by every deposit.</summary>
     public Exception? DepositException { get; set; }
 
-    public ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil, int batchSize,
+    public ValueTask<IEnumerable<OutboxEntry>> GetMessagesToBePublishAsync(
+        DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize,
         CancellationToken cancellationToken = default)
     {
-        FetchCalls.Add((invisibleUntil, batchSize));
+        FetchCalls.Add((now, invisibleUntil, batchSize));
 
         if (FetchFailuresRemaining > 0)
         {
@@ -138,8 +140,16 @@ internal sealed class FakeOutbox : IOutbox
             throw new InvalidOperationException("Store down.");
         }
 
-        return new ValueTask<IEnumerable<Message>>(
-            _batches.TryDequeue(out var batch) ? batch : []);
+        if (!_batches.TryDequeue(out var batch))
+        {
+            return new ValueTask<IEnumerable<OutboxEntry>>([]);
+        }
+
+        return new ValueTask<IEnumerable<OutboxEntry>>(batch.Select(message =>
+        {
+            var publication = message.GetMetadata<IPublication>(MetadataName.Publication);
+            return new OutboxEntry(Guid.NewGuid(), publication?.Name ?? string.Empty, 1, message);
+        }));
     }
 
     public ValueTask<OutboxStoreResponse> DepositAsync(Message message, ITransaction transaction,
@@ -154,9 +164,10 @@ internal sealed class FakeOutbox : IOutbox
         return new ValueTask<OutboxStoreResponse>(OutboxStoreResponse.Inserted);
     }
 
-    public ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default)
+    public ValueTask MarkAsPublishedAsync(
+        Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
     {
-        MarkedPublished.Add(messageId);
+        MarkedPublished.Add(id);
         return new ValueTask();
     }
 

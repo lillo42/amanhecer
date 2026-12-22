@@ -97,6 +97,11 @@ internal sealed class PostgresOutboxFixture : OutboxTestFixture<AmanhecerPostgre
         return (long)(await command.ExecuteScalarAsync())!;
     }
 
+    public override async ValueTask<int> CountEntriesAsync()
+    {
+        return (int)await CountRowsAsync();
+    }
+
     public async Task<object?> ReadColumnAsync(string column, string messageId)
     {
         await using var command = _connection.CreateCommand();

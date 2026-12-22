@@ -28,9 +28,9 @@ namespace Amanhecer.Postgres.Inbox;
 /// <param name="configuration">The configuration of the inbox, including the connection
 /// string, schema and table.</param>
 /// <remarks>
-/// The inbox table must already exist in the configured schema. It should define a
-/// unique constraint on <c>(subscription_name, message_id)</c> for deduplication and an
-/// index on <c>at</c> so the cleanup batch deletes remain efficient.
+/// The inbox table must already exist in the configured schema. It should define an
+/// <c>id</c> UUID primary key, a unique constraint on <c>(subscription_name, message_id)</c>
+/// for deduplication, and an index on <c>at</c> so cleanup batch deletes remain efficient.
 /// </remarks>
 public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration configuration)
     : AmanhecerRdsInbox(configuration), IProvisionableStore
@@ -104,6 +104,7 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
         var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
 
         var command = npgsqlConnection.CreateCommand();
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Id", Value = Guid.NewGuid() });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@MessageId", Value = message.Id });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@SubscriptionName", Value = subscription.Name });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@At", Value = DateTimeOffset.UtcNow });
@@ -203,13 +204,13 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
 
     private const string SimpleInsert =
         """
-        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at") VALUES (@MessageId, @SubscriptionName, @At)
+        INSERT INTO "{0}"."{1}"("id", "message_id", "subscription_name", "at") VALUES (@Id, @MessageId, @SubscriptionName, @At)
             ON CONFLICT DO NOTHING;
         """;
 
     private const string FullInsert =
         """
-        INSERT INTO "{0}"."{1}"("message_id", "subscription_name", "at", "payload") VALUES (@MessageId, @SubscriptionName, @At, @Payload)
+        INSERT INTO "{0}"."{1}"("id", "message_id", "subscription_name", "at", "payload") VALUES (@Id, @MessageId, @SubscriptionName, @At, @Payload)
             ON CONFLICT DO NOTHING;
         """;
 

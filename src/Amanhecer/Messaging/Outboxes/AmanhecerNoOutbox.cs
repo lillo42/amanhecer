@@ -25,9 +25,11 @@ public class AmanhecerNoOutbox : IOutbox
     /// <remarks>
     /// Returns nothing, as no entry is ever stored.
     /// </remarks>
-    public ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil, int batchSize, CancellationToken cancellationToken = default)
+    public ValueTask<IEnumerable<OutboxEntry>> GetMessagesToBePublishAsync(
+        DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize,
+        CancellationToken cancellationToken = default)
     {
-        return new ValueTask<IEnumerable<Message>>([]);
+        return new ValueTask<IEnumerable<OutboxEntry>>([]);
     }
 
     /// <inheritdoc cref="IOutbox.DepositAsync"/>
@@ -43,7 +45,8 @@ public class AmanhecerNoOutbox : IOutbox
     /// <remarks>
     /// Does nothing, as no entry is ever stored.
     /// </remarks>
-    public ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default)
+    public ValueTask MarkAsPublishedAsync(
+        Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
     {
         return new ValueTask();
     }

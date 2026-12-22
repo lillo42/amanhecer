@@ -95,6 +95,23 @@ public abstract class OutboxTests<TOutbox>
     }
 
     [Test]
+    public async Task When_Marking_One_Publication_As_Published_Should_Preserve_Another_With_The_Same_Message_Id()
+    {
+        var messageId = Guid.NewGuid().ToString();
+        await Fixture.DepositCommittedAsync(Fixture.CreateMessage(messageId, "tests.first"));
+        await Fixture.DepositCommittedAsync(Fixture.CreateMessage(messageId, "tests.second"));
+        var entries = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
+        var first = entries.Single(entry => entry.PublicationName == "tests.first");
+
+        await Outbox.MarkAsPublishedAsync(first.Id, DateTimeOffset.UtcNow);
+
+        var reclaimed = await Outbox.GetMessagesToBePublishAsync(
+            DateTimeOffset.UtcNow.AddMinutes(2), DateTimeOffset.UtcNow.AddMinutes(3), 10);
+
+        await Assert.That(reclaimed.Single().PublicationName).IsEqualTo("tests.second");
+    }
+
+    [Test]
     public async Task When_A_Duplicate_Has_A_Different_Payload_Should_Preserve_The_Original_Message()
     {
         var original = Fixture.CreateMessage("tests.message", "tests.publication");
@@ -106,11 +123,11 @@ public abstract class OutboxTests<TOutbox>
         var duplicate = await Outbox.DepositAsync(replacement, transaction);
         await Fixture.CommitAsync(transaction);
 
-        var claimed = (await Outbox.GetMessagesToBePublishAsync(
+        var claimed = (await ClaimAsync(
             DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
 
         await Assert.That(duplicate).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
-        await Assert.That(claimed.Payload.ToArray()).IsEquivalentTo(original.Payload.ToArray());
+        await Assert.That(claimed.Message.Payload.ToArray()).IsEquivalentTo(original.Payload.ToArray());
     }
 
     [Test]
@@ -127,14 +144,14 @@ public abstract class OutboxTests<TOutbox>
         var freshResponse = await Outbox.DepositAsync(fresh, transaction);
         await Fixture.CommitAsync(transaction);
 
-        var claimed = (await Outbox.GetMessagesToBePublishAsync(
+        var claimed = (await ClaimAsync(
             DateTimeOffset.UtcNow.AddMinutes(1), 10)).ToList();
-        var storedOriginal = claimed.Single(message => message.Id == original.Id);
+        var storedOriginal = claimed.Single(entry => entry.Message.Id == original.Id);
 
         await Assert.That(duplicateResponse).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
         await Assert.That(freshResponse).IsEqualTo(OutboxStoreResponse.Inserted);
-        await Assert.That(claimed.Select(message => message.Id)).Contains(fresh.Id);
-        await Assert.That(storedOriginal.Payload.ToArray()).IsEquivalentTo(original.Payload.ToArray());
+        await Assert.That(claimed.Select(entry => entry.Message.Id)).Contains(fresh.Id);
+        await Assert.That(storedOriginal.Message.Payload.ToArray()).IsEquivalentTo(original.Payload.ToArray());
     }
 
     [Test]
@@ -145,7 +162,7 @@ public abstract class OutboxTests<TOutbox>
             Fixture.DepositCommittedAsync(message).AsTask(),
             Fixture.DepositCommittedAsync(message).AsTask());
 
-        var claimed = (await Outbox.GetMessagesToBePublishAsync(
+        var claimed = (await ClaimAsync(
             DateTimeOffset.UtcNow.AddMinutes(1), 10)).ToList();
 
         await Assert.That(responses.Count(response => response == OutboxStoreResponse.Inserted)).IsEqualTo(1);
@@ -177,9 +194,9 @@ public abstract class OutboxTests<TOutbox>
         var message = Fixture.CreateMessage();
         await Fixture.DepositCommittedAsync(message);
 
-        var claimed = await Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
+        var claimed = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
 
-        await Assert.That(claimed.Select(item => item.Id)).Contains(message.Id);
+        await Assert.That(claimed.Select(entry => entry.Message.Id)).Contains(message.Id);
     }
 
     [Test]
@@ -227,7 +244,7 @@ public abstract class OutboxTests<TOutbox>
         await Outbox.DepositAsync(message, transaction);
         await Fixture.RollbackAsync(transaction);
 
-        var messages = await Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow.AddMinutes(1), 100);
+        var messages = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 100);
 
         await Assert.That(messages).IsEmpty();
     }
@@ -267,7 +284,7 @@ public abstract class OutboxTests<TOutbox>
             await Fixture.DepositCommittedAsync(Fixture.CreateMessage());
         }
 
-        var messages = await Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow.AddMinutes(1), 2);
+        var messages = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 2);
 
         await Assert.That(messages.Count()).IsEqualTo(2);
     }
@@ -278,8 +295,8 @@ public abstract class OutboxTests<TOutbox>
         await Fixture.DepositCommittedAsync(Fixture.CreateMessage());
         var visibleUntil = DateTimeOffset.UtcNow.AddMinutes(1);
 
-        var first = (await Outbox.GetMessagesToBePublishAsync(visibleUntil, 100)).ToList();
-        var second = (await Outbox.GetMessagesToBePublishAsync(visibleUntil, 100)).ToList();
+        var first = (await ClaimAsync(visibleUntil, 100)).ToList();
+        var second = (await ClaimAsync(visibleUntil, 100)).ToList();
 
         await Assert.That(first.Count).IsEqualTo(1);
         await Assert.That(second).IsEmpty();
@@ -291,14 +308,14 @@ public abstract class OutboxTests<TOutbox>
         var message = Fixture.CreateMessage();
         await Fixture.DepositCommittedAsync(message);
 
-        var first = (await Outbox.GetMessagesToBePublishAsync(
+        var first = (await ClaimAsync(
             DateTimeOffset.UtcNow.AddMinutes(-1), 100)).ToList();
-        var second = (await Outbox.GetMessagesToBePublishAsync(
+        var second = (await ClaimAsync(
             DateTimeOffset.UtcNow.AddMinutes(1), 100)).ToList();
 
         await Assert.That(first.Count).IsEqualTo(1);
         await Assert.That(second.Count).IsEqualTo(1);
-        await Assert.That(second[0].Id).IsEqualTo(message.Id);
+        await Assert.That(second[0].Message.Id).IsEqualTo(message.Id);
     }
 
     [Test]
@@ -309,9 +326,9 @@ public abstract class OutboxTests<TOutbox>
         var invisibleUntil = DateTimeOffset.UtcNow.AddMinutes(1);
 
         var batches = await Task.WhenAll(
-            Outbox.GetMessagesToBePublishAsync(invisibleUntil, 1).AsTask(),
-            Outbox.GetMessagesToBePublishAsync(invisibleUntil, 1).AsTask());
-        var claimedIds = batches.SelectMany(batch => batch.Select(message => message.Id)).ToArray();
+            ClaimAsync(invisibleUntil, 1).AsTask(),
+            ClaimAsync(invisibleUntil, 1).AsTask());
+        var claimedIds = batches.SelectMany(batch => batch.Select(entry => entry.Id)).ToArray();
 
         await Assert.That(claimedIds.Length).IsEqualTo(2);
         await Assert.That(claimedIds.Distinct().Count()).IsEqualTo(2);
@@ -322,10 +339,10 @@ public abstract class OutboxTests<TOutbox>
     {
         var message = Fixture.CreateMessage();
         await Fixture.DepositCommittedAsync(message);
-        await Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
+        var entry = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
 
-        await Outbox.MarkAsPublishedAsync(message.Id);
-        var messages = await Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
+        await Outbox.MarkAsPublishedAsync(entry.Id, DateTimeOffset.UtcNow);
+        var messages = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
 
         await Assert.That(messages).IsEmpty();
     }
@@ -333,23 +350,24 @@ public abstract class OutboxTests<TOutbox>
     [Test]
     public async Task When_Marking_An_Unknown_Message_As_Published_Should_Not_Throw()
     {
-        await Outbox.MarkAsPublishedAsync("unknown-message-id");
+        await Outbox.MarkAsPublishedAsync(Guid.NewGuid(), DateTimeOffset.UtcNow);
 
-        var messages = await Outbox.GetMessagesToBePublishAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
+        var messages = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
 
         await Assert.That(messages).IsEmpty();
     }
 
     [Test]
-    public async Task When_A_Published_Message_Is_Deposited_Again_Should_Return_Inserted()
+    public async Task When_A_Published_Message_Is_Deposited_Again_Should_Return_AlreadyInserted()
     {
         var message = Fixture.CreateMessage();
         await Fixture.DepositCommittedAsync(message);
-        await Outbox.MarkAsPublishedAsync(message.Id);
+        var entry = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
+        await Outbox.MarkAsPublishedAsync(entry.Id, DateTimeOffset.UtcNow);
 
         var redeposited = await Fixture.DepositCommittedAsync(message);
 
-        await Assert.That(redeposited).IsEqualTo(OutboxStoreResponse.Inserted);
+        await Assert.That(redeposited).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
     }
 
     [Test]
@@ -375,30 +393,34 @@ public abstract class OutboxTests<TOutbox>
         message.Type = "tests.type";
         await Fixture.DepositCommittedAsync(message);
 
-        var claimed = (await Outbox.GetMessagesToBePublishAsync(
+        var claimed = (await ClaimAsync(
             DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
+        var roundTripped = claimed.Message;
 
-        await Assert.That(claimed.Id).IsEqualTo(message.Id);
-        await Assert.That(claimed.Type).IsEqualTo(message.Type);
-        await Assert.That(claimed.Subject).IsEqualTo(message.Subject);
-        await Assert.That(claimed.CorrelationId).IsEqualTo(message.CorrelationId);
-        await Assert.That(claimed.ContentEncoding).IsEqualTo(message.ContentEncoding);
-        await Assert.That(claimed.ContentType.ToString()).IsEqualTo(message.ContentType.ToString());
-        await Assert.That(claimed.Payload.ToArray()).IsEquivalentTo(message.Payload.ToArray());
-        await Assert.That(claimed.Time).IsEqualTo(depositedAt);
-        await Assert.That(claimed.SpecVersion).IsEqualTo(message.SpecVersion);
-        await Assert.That(claimed.TraceParent).IsEqualTo(message.TraceParent);
-        await Assert.That(claimed.TraceState!.Single())
+        await Assert.That(claimed.Id).IsNotEqualTo(Guid.Empty);
+        await Assert.That(claimed.PublicationName).IsEqualTo("tests.publication");
+        await Assert.That(claimed.Attempts).IsEqualTo(1);
+        await Assert.That(roundTripped.Id).IsEqualTo(message.Id);
+        await Assert.That(roundTripped.Type).IsEqualTo(message.Type);
+        await Assert.That(roundTripped.Subject).IsEqualTo(message.Subject);
+        await Assert.That(roundTripped.CorrelationId).IsEqualTo(message.CorrelationId);
+        await Assert.That(roundTripped.ContentEncoding).IsEqualTo(message.ContentEncoding);
+        await Assert.That(roundTripped.ContentType.ToString()).IsEqualTo(message.ContentType.ToString());
+        await Assert.That(roundTripped.Payload.ToArray()).IsEquivalentTo(message.Payload.ToArray());
+        await Assert.That(roundTripped.Time).IsEqualTo(depositedAt);
+        await Assert.That(roundTripped.SpecVersion).IsEqualTo(message.SpecVersion);
+        await Assert.That(roundTripped.TraceParent).IsEqualTo(message.TraceParent);
+        await Assert.That(roundTripped.TraceState!.Single())
             .IsEqualTo(new KeyValuePair<string, string>("trace.key", "trace.value"));
-        await Assert.That(claimed.Baggage!.Single())
+        await Assert.That(roundTripped.Baggage!.Single())
             .IsEqualTo(new KeyValuePair<string, string?>("baggage.key", "baggage.value"));
-        await Assert.That(claimed.Headers.Single())
+        await Assert.That(roundTripped.Headers.Single())
             .IsEqualTo(new KeyValuePair<string, object?>("header.key", "header.value"));
-        await Assert.That(claimed.PartitionKey).IsEqualTo(message.PartitionKey);
-        await Assert.That(claimed.ReplyTo).IsEqualTo(message.ReplyTo);
-        await Assert.That(claimed.Source).IsEqualTo(message.Source);
-        await Assert.That(claimed.DataSchema).IsEqualTo(message.DataSchema);
-        await Assert.That(claimed.DataRef).IsEqualTo(message.DataRef);
+        await Assert.That(roundTripped.PartitionKey).IsEqualTo(message.PartitionKey);
+        await Assert.That(roundTripped.ReplyTo).IsEqualTo(message.ReplyTo);
+        await Assert.That(roundTripped.Source).IsEqualTo(message.Source);
+        await Assert.That(roundTripped.DataSchema).IsEqualTo(message.DataSchema);
+        await Assert.That(roundTripped.DataRef).IsEqualTo(message.DataRef);
     }
 
     [Test]
@@ -420,7 +442,7 @@ public abstract class OutboxTests<TOutbox>
     [Test]
     public async Task When_Claiming_Is_Cancelled_Should_Throw_OperationCanceledException()
     {
-        await Assert.That(async () => await Outbox.GetMessagesToBePublishAsync(
+        await Assert.That(async () => await ClaimAsync(
                 DateTimeOffset.UtcNow.AddMinutes(1), 100, new CancellationToken(true)))
             .Throws<OperationCanceledException>();
     }
@@ -429,7 +451,7 @@ public abstract class OutboxTests<TOutbox>
     public async Task When_Marking_As_Published_Is_Cancelled_Should_Throw_OperationCanceledException()
     {
         await Assert.That(async () => await Outbox.MarkAsPublishedAsync(
-                "tests.message", new CancellationToken(true)))
+                Guid.NewGuid(), DateTimeOffset.UtcNow, new CancellationToken(true)))
             .Throws<OperationCanceledException>();
     }
 
@@ -457,24 +479,34 @@ public abstract class OutboxTests<TOutbox>
         var recent = Fixture.CreateMessage();
         await Fixture.DepositAtAsync(old, now.AddDays(-2));
         await Fixture.DepositAtAsync(recent, now);
+        var entries = await ClaimAsync(now.AddMinutes(1), 100);
+        foreach (var entry in entries)
+        {
+            await Outbox.MarkAsPublishedAsync(
+                entry.Id, entry.Message.Id == old.Id ? now.AddDays(-2) : now);
+        }
+
         var cleanup = await Fixture.BeginTransactionAsync();
         await Outbox.CleanupAsync(now.AddDays(-1), 100, cleanup);
         await Fixture.CommitAsync(cleanup);
 
-        var transaction = await Fixture.BeginTransactionAsync();
-        try
-        {
-            var oldResponse = await Outbox.DepositAsync(old, transaction);
-            var recentResponse = await Outbox.DepositAsync(recent, transaction);
-            await transaction.CommitAsync();
+        await Assert.That(await Fixture.CountEntriesAsync()).IsEqualTo(1);
+        await Assert.That(await Fixture.DepositCommittedAsync(old)).IsEqualTo(OutboxStoreResponse.Inserted);
+        await Assert.That(await Fixture.DepositCommittedAsync(recent)).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
+    }
 
-            await Assert.That(oldResponse).IsEqualTo(OutboxStoreResponse.Inserted);
-            await Assert.That(recentResponse).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
-        }
-        finally
-        {
-            await Fixture.DisposeTransaction(transaction);
-        }
+    [Test]
+    public async Task When_An_Entry_Is_Pending_Cleanup_Should_Retain_It()
+    {
+        var message = Fixture.CreateMessage();
+        await Fixture.DepositAtAsync(message, DateTimeOffset.UtcNow.AddDays(-2));
+        var cleanup = await Fixture.BeginTransactionAsync();
+        await Outbox.CleanupAsync(DateTimeOffset.UtcNow.AddDays(1), 100, cleanup);
+        await Fixture.CommitAsync(cleanup);
+
+        var response = await Fixture.DepositCommittedAsync(message);
+
+        await Assert.That(response).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
     }
 
     [Test]
@@ -486,27 +518,23 @@ public abstract class OutboxTests<TOutbox>
             await Fixture.DepositCommittedAsync(message);
         }
 
+        var entries = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 100);
+        foreach (var entry in entries)
+        {
+            await Outbox.MarkAsPublishedAsync(entry.Id, DateTimeOffset.UtcNow);
+        }
+
         var cleanup = await Fixture.BeginTransactionAsync();
         await Outbox.CleanupAsync(DateTimeOffset.UtcNow.AddMinutes(1), 2, cleanup);
         await Fixture.CommitAsync(cleanup);
-        var transaction = await Fixture.BeginTransactionAsync();
 
-        try
-        {
-            var responses = new List<OutboxStoreResponse>();
-            foreach (var message in messages)
-            {
-                responses.Add(await Outbox.DepositAsync(message, transaction));
-            }
+        await Assert.That(await Fixture.CountEntriesAsync()).IsEqualTo(3);
+    }
 
-            await transaction.CommitAsync();
-
-            await Assert.That(responses.Count(response => response == OutboxStoreResponse.Inserted)).IsEqualTo(2);
-            await Assert.That(responses.Count(response => response == OutboxStoreResponse.AlreadyInserted)).IsEqualTo(3);
-        }
-        finally
-        {
-            await Fixture.DisposeTransaction(transaction);
-        }
+    private ValueTask<IEnumerable<OutboxEntry>> ClaimAsync(
+        DateTimeOffset invisibleUntil, int batchSize, CancellationToken cancellationToken = default)
+    {
+        return Outbox.GetMessagesToBePublishAsync(
+            DateTimeOffset.UtcNow, invisibleUntil, batchSize, cancellationToken);
     }
 }

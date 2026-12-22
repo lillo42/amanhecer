@@ -215,7 +215,8 @@ public class DepositMessageHandlerTests
 
         public List<(Message Message, ITransaction Transaction)> Deposits { get; } = [];
 
-        public ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil, int batchSize,
+        public ValueTask<IEnumerable<OutboxEntry>> GetMessagesToBePublishAsync(
+            DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize,
             CancellationToken cancellationToken = default)
         {
             throw new NotSupportedException();
@@ -233,7 +234,8 @@ public class DepositMessageHandlerTests
             return new ValueTask<OutboxStoreResponse>(OutboxStoreResponse.Inserted);
         }
 
-        public ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default)
+        public ValueTask MarkAsPublishedAsync(
+            Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
         {
             return new ValueTask();
         }

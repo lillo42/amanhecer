@@ -19,18 +19,16 @@ namespace Amanhecer.Messaging.Outboxes;
 /// Base class for an outbox stored in a relational database (RDS). Deposits are inserted
 /// through a database command and treat unique-constraint violations as the
 /// <see cref="OutboxStoreResponse.AlreadyInserted"/> signal, so a message deposited twice
-/// within its retention window is stored once. Claims load the messages waiting to be
-/// published and stamp them invisible to other publishers in one atomic step; publishing
-/// a message deletes its entry, so the store holds the pending entries only and retention
-/// is arbitrated by the cleanup on the entries' deposit time.
+/// until retention cleanup removes the previous entry is stored once. Claims load unpublished messages
+/// and stamp them invisible to other publishers in one atomic step. Publication records an
+/// application timestamp, and retention cleanup removes entries by that publication time.
 /// </summary>
 /// <remarks>
 /// The class carries the flow — transaction validation, the claim's commit-before-publish
 /// lifecycle, the response mapping and the round-trip of a message through its persisted
 /// <see cref="StoreMessage"/> shape — over any ADO.NET provider. The subclasses provide
-/// the commands, and thereby the dialect: a claim command must return rows whose first
-/// column is the message id and whose second column is the serialized message payload, as
-/// text, oldest entry first.
+/// the commands, and thereby the dialect: a claim command returns the entry id, publication
+/// name, attempt count and serialized message payload, oldest entry first.
 /// </remarks>
 public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configuration) : IOutbox
 {
@@ -106,7 +104,8 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
     /// publishers in the same step, so concurrent publish loops never load and post the
     /// same message twice.
     /// </remarks>
-    public async ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil,
+    public async ValueTask<IEnumerable<OutboxEntry>> GetMessagesToBePublishAsync(
+        DateTimeOffset now, DateTimeOffset invisibleUntil,
         int batchSize, CancellationToken cancellationToken = default)
     {
         var transaction = await TransactionManager.BeginAsync(cancellationToken);
@@ -122,12 +121,12 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
                     nameof(transaction));
             }
 
-            var messages = new List<Message>();
+            var entries = new List<OutboxEntry>();
 
 #if NETFRAMEWORK || NETSTANDARD
-            using (var command = CreateClaimCommand(rdsTransaction, invisibleUntil, batchSize))
+            using (var command = CreateClaimCommand(rdsTransaction, now, invisibleUntil, batchSize))
 #else
-            await using (var command = CreateClaimCommand(rdsTransaction, invisibleUntil, batchSize))
+            await using (var command = CreateClaimCommand(rdsTransaction, now, invisibleUntil, batchSize))
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
@@ -139,13 +138,17 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
 #endif
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    messages.Add(ToMessage(DeserializeStoreMessage(reader)));
+                    entries.Add(new OutboxEntry(
+                        reader.GetGuid(0),
+                        reader.GetString(1),
+                        reader.GetInt32(2),
+                        ToMessage(DeserializeStoreMessage(reader))));
                 }
             }
 
             await transaction.CommitAsync(cancellationToken);
 
-            return messages;
+            return entries;
         }
         catch
         {
@@ -160,12 +163,11 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
 
     /// <inheritdoc cref="IOutbox.MarkAsPublishedAsync"/>
     /// <remarks>
-    /// The entry is deleted, so it is not loaded again: the store holds the pending
-    /// entries only. The removal is applied immediately and participates in no
-    /// transaction — removal is idempotent, so deleting a missing entry affects no rows
-    /// and succeeds.
+    /// The entry is stamped with the supplied application time, so it is not claimed again.
+    /// Marking an already-published or missing entry affects no rows and succeeds.
     /// </remarks>
-    public async ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default)
+    public async ValueTask MarkAsPublishedAsync(
+        Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
     {
         var transaction = await TransactionManager.BeginAsync(cancellationToken);
 
@@ -181,9 +183,9 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
             }
 
 #if NETFRAMEWORK || NETSTANDARD
-            using (var command = CreateMarkPublishedCommand(rdsTransaction, messageId))
+            using (var command = CreateMarkPublishedCommand(rdsTransaction, id, publishedAt))
 #else
-            await using (var command = CreateMarkPublishedCommand(rdsTransaction, messageId))
+            await using (var command = CreateMarkPublishedCommand(rdsTransaction, id, publishedAt))
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
@@ -205,10 +207,8 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
 
     /// <inheritdoc cref="IOutbox.CleanupAsync"/>
     /// <remarks>
-    /// Entries are deleted by their deposit time, whatever their claim or publication
-    /// state: an entry older than the retention window that was never confirmed published
-    /// is dropped as well — the visibility claim and the attempts counter are the signals
-    /// a caller uses to notice the gap.
+    /// Only published entries whose application publication timestamp precedes the cutoff
+    /// are deleted. Pending entries remain stored regardless of age.
     /// </remarks>
     public async ValueTask CleanupAsync(DateTimeOffset before, int batchSize, ITransaction transaction,
         CancellationToken cancellationToken = default)
@@ -249,27 +249,29 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
     /// Creates the command that claims the messages waiting to be published, bound to the
     /// claim transaction. The command must stamp the loaded entries invisible to other
     /// publishers until <paramref name="invisibleUntil"/> in the same step, and return
-    /// rows whose first column is the message id and whose second column is the
-    /// serialized message payload, as text, oldest entry first.
+    /// the entry id, publication name, attempt count and serialized payload, oldest entry first.
     /// </summary>
     /// <param name="transaction">The transaction the claim runs under.</param>
+    /// <param name="now">The current application time used to find expired claims.</param>
     /// <param name="invisibleUntil">The instant the claimed entries stay invisible to
     /// other publishers until.</param>
     /// <param name="batchSize">The maximum number of entries to claim in this command.</param>
     /// <returns>The command that claims and returns the outbox entries.</returns>
-    protected abstract DbCommand CreateClaimCommand(IRdsTransaction transaction, DateTimeOffset invisibleUntil, int batchSize);
+    protected abstract DbCommand CreateClaimCommand(
+        IRdsTransaction transaction, DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize);
 
     /// <summary>
-    /// Creates the command that deletes the outbox entry of a published message, bound to
-    /// the given transaction.
+    /// Creates the command that stamps an outbox entry as published, bound to the given transaction.
     /// </summary>
-    /// <param name="transaction">The transaction the deletion runs under.</param>
-    /// <param name="messageId">The id of the message that was published.</param>
-    /// <returns>The command that deletes the outbox entry.</returns>
-    protected abstract DbCommand CreateMarkPublishedCommand(IRdsTransaction transaction, string messageId);
+    /// <param name="transaction">The transaction the update runs under.</param>
+    /// <param name="id">The stable identifier of the outbox entry.</param>
+    /// <param name="publishedAt">The application timestamp to record.</param>
+    /// <returns>The command that marks the outbox entry published.</returns>
+    protected abstract DbCommand CreateMarkPublishedCommand(
+        IRdsTransaction transaction, Guid id, DateTimeOffset publishedAt);
 
     /// <summary>
-    /// Creates the command that deletes outbox entries deposited before
+    /// Creates the command that deletes outbox entries published before
     /// <paramref name="before"/>, limited to <paramref name="batchSize"/> entries, bound
     /// to the given transaction.
     /// </summary>
@@ -288,11 +290,10 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
     /// <returns><c>true</c> when the exception means the message was already recorded.</returns>
     protected abstract bool IsDuplicated(Exception ex);
 
-    // Deserializes the claimed row's payload back into the persisted message shape: the
-    // second column of the claim command's result, as text.
+    // Deserializes the claimed row's payload back into the persisted message shape.
     private static StoreMessage DeserializeStoreMessage(DbDataReader reader)
     {
-        var payload = reader.GetString(1);
+        var payload = reader.GetString(3);
 
         return JsonSerializer.Deserialize(payload, AmanhecerSerializerContext.Default.StoreMessage)
             ?? throw new InvalidOperationException(

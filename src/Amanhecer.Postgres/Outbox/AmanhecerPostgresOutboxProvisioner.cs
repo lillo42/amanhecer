@@ -9,9 +9,9 @@ namespace Amanhecer.Postgres.Outbox;
 /// <summary>
 /// Provisions the PostgreSQL schema, table and indexes an
 /// <see cref="AmanhecerPostgresOutbox"/> relies on, creating each object only when it does
-/// not exist. Run at startup (or in a migration) before publishing: the primary key on
-/// <c>(publication_name, message_id)</c> is what the outbox's deposit deduplication
-/// arbitrates on, so the outbox is not correct without it.
+/// not exist. Run at startup (or in a migration) before publishing: the primary key identifies
+/// each entry, and the unique index on <c>(publication_name, message_id)</c> arbitrates
+/// deposit deduplication until retention cleanup removes the entry.
 /// </summary>
 /// <param name="configuration">The configuration of the outbox whose store is provisioned.</param>
 public partial class AmanhecerPostgresOutboxProvisioner(AmanhecerRdsOutboxConfiguration configuration)
@@ -38,8 +38,14 @@ public partial class AmanhecerPostgresOutboxProvisioner(AmanhecerRdsOutboxConfig
             await ExecuteAsync(connection, string.Format(CreateSchema, schema), cancellationToken);
         }
 
-        await ExecuteAsync(connection, string.Format(CreateTable, schema, GetTable()), cancellationToken);
-        await ExecuteAsync(connection, string.Format(CreatePendingIndex, schema, GetTable()), cancellationToken);
+        await ExecuteAsync(connection, string.Format(CreateTable, schema, GetTable(),
+            PostgresStoreNames.Create(GetTable(), "pkey")), cancellationToken);
+        await ExecuteAsync(connection, string.Format(CreatePublicationMessageKey, schema, GetTable(),
+            PostgresStoreNames.Create(GetTable(), "publication_message_key")), cancellationToken);
+        await ExecuteAsync(connection, string.Format(CreatePendingIndex, schema, GetTable(),
+            PostgresStoreNames.Create(GetTable(), "pending_idx")), cancellationToken);
+        await ExecuteAsync(connection, string.Format(CreatePublishedIndex, schema, GetTable(),
+            PostgresStoreNames.Create(GetTable(), "published_idx")), cancellationToken);
     }
 
     /// <summary>
@@ -96,23 +102,34 @@ public partial class AmanhecerPostgresOutboxProvisioner(AmanhecerRdsOutboxConfig
     private const string CreateTable =
         """
         CREATE TABLE IF NOT EXISTS "{0}"."{1}" (
+            "id" uuid NOT NULL,
             "message_id" text NOT NULL,
             "publication_name" text NOT NULL,
-            "inserted_at" timestamptz NOT NULL DEFAULT clock_timestamp(),
+            "inserted_at" timestamptz NOT NULL,
             "visible_timeout" timestamptz NULL,
+            "published_at" timestamptz NULL,
             "attempts" int NOT NULL DEFAULT 0,
-            "payload" jsonb NULL,
-            CONSTRAINT "{1}_pkey" PRIMARY KEY ("publication_name", "message_id")
+            "payload" jsonb NOT NULL,
+            CONSTRAINT "{2}" PRIMARY KEY ("id")
         );
         """;
 
-    // Covers the deposit-claim fast path: never-claimed rows, oldest first. Lapsed claims
-    // re-enter the claim through the OR branch, which the planner resolves over the small
-    // set of rows the published-entry deletes leave behind.
+    private const string CreatePublicationMessageKey =
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "{2}" ON "{0}"."{1}"
+            ("publication_name", "message_id");
+        """;
+
     private const string CreatePendingIndex =
         """
-        CREATE INDEX IF NOT EXISTS "{1}_pending_idx" ON "{0}"."{1}" ("inserted_at")
-            WHERE "visible_timeout" IS NULL;
+        CREATE INDEX IF NOT EXISTS "{2}" ON "{0}"."{1}" ("inserted_at")
+            WHERE "published_at" IS NULL AND "visible_timeout" IS NULL;
+        """;
+
+    private const string CreatePublishedIndex =
+        """
+        CREATE INDEX IF NOT EXISTS "{2}" ON "{0}"."{1}" ("published_at")
+            WHERE "published_at" IS NOT NULL;
         """;
 
     private const string Exists =

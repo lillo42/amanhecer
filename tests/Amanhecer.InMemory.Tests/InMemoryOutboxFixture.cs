@@ -27,5 +27,10 @@ internal sealed class InMemoryOutboxFixture : OutboxTestFixture<InMemoryOutbox>
         await DepositCommittedAsync(message);
     }
 
+    public override ValueTask<int> CountEntriesAsync()
+    {
+        return ValueTask.FromResult(Store.EntryCount);
+    }
+
     public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

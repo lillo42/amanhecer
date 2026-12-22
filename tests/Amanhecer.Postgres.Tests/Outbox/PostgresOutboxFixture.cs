@@ -153,7 +153,10 @@ internal sealed class PostgresOutboxFixture : IAsyncDisposable
         command.CommandText = $"SELECT \"{column}\" FROM \"public\".\"{TableName}\" WHERE \"message_id\" = @MessageId";
         command.Parameters.AddWithValue("@MessageId", messageId);
 
-        return await command.ExecuteScalarAsync();
+        // A SQL NULL surfaces as DBNull.Value; tests expect null.
+        var result = await command.ExecuteScalarAsync();
+
+        return result is DBNull ? null : result;
     }
 
     /// <summary>

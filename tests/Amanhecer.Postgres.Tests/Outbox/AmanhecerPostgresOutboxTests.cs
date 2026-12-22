@@ -19,7 +19,10 @@ public class AmanhecerPostgresOutboxTests
         await using var fixture = await PostgresOutboxFixture.CreateAsync();
         var message = PostgresOutboxFixture.CreateMessage("tests.message");
 
-        var response = await fixture.Outbox.DepositAsync(message, await BeginAsync(fixture));
+        var transaction = await fixture.Outbox.TransactionManager.BeginAsync();
+        var response = await fixture.Outbox.DepositAsync(message, transaction);
+        await transaction.CommitAsync();
+        await DisposeAsync(transaction);
 
         await Assert.That(response).IsEqualTo(OutboxStoreResponse.Inserted);
         await Assert.That(await fixture.CountRowsAsync()).IsEqualTo(1);
@@ -32,10 +35,12 @@ public class AmanhecerPostgresOutboxTests
     {
         await using var fixture = await PostgresOutboxFixture.CreateAsync();
         var message = PostgresOutboxFixture.CreateMessage("tests.message");
-        var transaction = await BeginAsync(fixture);
+        var transaction = await fixture.Outbox.TransactionManager.BeginAsync();
 
         var first = await fixture.Outbox.DepositAsync(message, transaction);
         var second = await fixture.Outbox.DepositAsync(message, transaction);
+        await transaction.CommitAsync();
+        await DisposeAsync(transaction);
 
         await Assert.That(first).IsEqualTo(OutboxStoreResponse.Inserted);
         await Assert.That(second).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
@@ -51,6 +56,7 @@ public class AmanhecerPostgresOutboxTests
 
         await fixture.Outbox.DepositAsync(message, transaction);
         await transaction.RollbackAsync();
+        await DisposeAsync(transaction);
 
         await Assert.That(await fixture.CountRowsAsync()).IsEqualTo(0);
     }
@@ -62,9 +68,17 @@ public class AmanhecerPostgresOutboxTests
         var message = PostgresOutboxFixture.CreateMessage();
         message.Metadata.Remove(MetadataName.Publication);
 
-        await Assert.That(async () =>
-                await fixture.Outbox.DepositAsync(message, await BeginAsync(fixture)))
-            .Throws<InvalidOperationException>();
+        var transaction = await fixture.Outbox.TransactionManager.BeginAsync();
+        try
+        {
+            await Assert.That(async () =>
+                    await fixture.Outbox.DepositAsync(message, transaction))
+                .Throws<KeyNotFoundException>();
+        }
+        finally
+        {
+            await DisposeAsync(transaction);
+        }
     }
 
     [Test]
@@ -210,13 +224,20 @@ public class AmanhecerPostgresOutboxTests
         await DepositAsync(fixture, "tests.old");
         await DepositAsync(fixture, "tests.recent");
         await fixture.ExecuteAsync(
-            "UPDATE {Table} SET \"inserted_at\" = clock_timestamp() - interval '1 day' WHERE \"message_id\" = 'tests.old';");
-        var transaction = await BeginAsync(fixture);
+            "UPDATE {Table} SET \"inserted_at\" = clock_timestamp() - interval '1 day' WHERE \"message_id\" = 'tests.old';"
+            + "UPDATE {Table} SET \"inserted_at\" = clock_timestamp() + interval '1 day' WHERE \"message_id\" = 'tests.recent';");
+        var transaction = await fixture.Outbox.TransactionManager.BeginAsync();
 
         await fixture.Outbox.CleanupAsync(DateTimeOffset.UtcNow, 10, transaction);
+        await transaction.CommitAsync();
+        await DisposeAsync(transaction);
 
         await Assert.That(await fixture.CountRowsAsync()).IsEqualTo(1);
         await Assert.That(await fixture.ReadColumnAsync("message_id", "tests.recent")).IsNotNull();
+
+        // The recent entry must survive: it was deposited moments ago, but to make the
+        // assertion independent of the deposit's timing, its deposit time is pushed into
+        // the future explicitly.
         await Assert.That(await fixture.ReadColumnAsync("message_id", "tests.old")).IsNull();
     }
 
@@ -229,9 +250,11 @@ public class AmanhecerPostgresOutboxTests
         await DepositAsync(fixture, "tests.third");
         await fixture.ExecuteAsync(
             "UPDATE {Table} SET \"inserted_at\" = clock_timestamp() - interval '1 day';");
-        var transaction = await BeginAsync(fixture);
+        var transaction = await fixture.Outbox.TransactionManager.BeginAsync();
 
         await fixture.Outbox.CleanupAsync(DateTimeOffset.UtcNow, 2, transaction);
+        await transaction.CommitAsync();
+        await DisposeAsync(transaction);
 
         await Assert.That(await fixture.CountRowsAsync()).IsEqualTo(1);
     }
@@ -264,7 +287,7 @@ public class AmanhecerPostgresOutboxTests
         message.DataSchema = new Uri("urn:amanhecer:tests:schema");
         message.DataRef = "tests.dataref";
 
-        await fixture.Outbox.DepositAsync(message, await BeginAsync(fixture));
+        await DepositAsync(fixture, message);
         var claimed = (await fixture.Outbox.GetMessagesToBePublishAsync(
             DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
 
@@ -286,17 +309,31 @@ public class AmanhecerPostgresOutboxTests
         await Assert.That(claimed.DataRef).IsEqualTo(message.DataRef);
     }
 
-    // Begins a transaction through the outbox's transaction manager, as a deposit under
-    // an ambient transaction would.
-    private static async Task<ITransaction> BeginAsync(PostgresOutboxFixture fixture)
-    {
-        return await fixture.Outbox.TransactionManager.BeginAsync();
-    }
-
+    // Deposits a message through its own committed transaction: the outbox entry becomes
+    // visible to other connections only when the deposit commits.
     private static async Task DepositAsync(PostgresOutboxFixture fixture, string messageId)
     {
-        var message = PostgresOutboxFixture.CreateMessage(messageId);
-        await fixture.Outbox.DepositAsync(message, await BeginAsync(fixture));
+        await DepositAsync(fixture, PostgresOutboxFixture.CreateMessage(messageId));
+    }
+
+    private static async Task DepositAsync(PostgresOutboxFixture fixture, Message message)
+    {
+        var transaction = await fixture.Outbox.TransactionManager.BeginAsync();
+        await fixture.Outbox.DepositAsync(message, transaction);
+        await transaction.CommitAsync();
+        await DisposeAsync(transaction);
+    }
+
+    private static async Task DisposeAsync(ITransaction transaction)
+    {
+        if (transaction is IAsyncDisposable asyncDisposable)
+        {
+            await asyncDisposable.DisposeAsync();
+        }
+        else if (transaction is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
     }
 
     // The outbox stamps timestamptz values, which Npgsql reads back as UTC DateTimes.

@@ -18,7 +18,7 @@ namespace Amanhecer.ConfluentKafka.Configurations;
 /// Configures a Kafka publication: the topic messages are published to, the message mapper
 /// used to build them, and the default message attributes applied to them.
 /// </summary>
-public class ConfluentKafkaPublicationConfigurator
+public class ConfluentKafkaPublicationConfigurator : IOutboxConfigurator
 {
     private string? _name;
 
@@ -398,6 +398,8 @@ public class ConfluentKafkaPublicationConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal ConfluentKafkaPublication ToPublication()
     {

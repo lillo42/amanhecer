@@ -11,7 +11,7 @@ namespace Amanhecer.RabbitMq.Configurations;
 /// Configures the RabbitMQ gateway: the broker connection, the publications and
 /// the subscriptions used by the messaging pipeline.
 /// </summary>
-public class RabbitMqConfigurator : IInboxConfigurator
+public class RabbitMqConfigurator : IInboxConfigurator, IOutboxConfigurator
 {
     private RabbitMqConnectionConfigurator? _connection;
 
@@ -155,6 +155,8 @@ public class RabbitMqConfigurator : IInboxConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal IGateway CreateGateway()
     {

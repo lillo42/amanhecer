@@ -16,7 +16,7 @@ namespace Amanhecer.Dekaf.Configurations;
 /// Configures a Kafka publication: the topic messages are published to, the message mapper
 /// used to build them, and the default message attributes applied to them.
 /// </summary>
-public class DekafPublicationConfigurator
+public class DekafPublicationConfigurator : IOutboxConfigurator
 {
     private string? _name;
 
@@ -395,6 +395,8 @@ public class DekafPublicationConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal DekafPublication ToPublication()
     {

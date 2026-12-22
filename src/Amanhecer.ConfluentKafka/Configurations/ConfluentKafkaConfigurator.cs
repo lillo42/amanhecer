@@ -12,7 +12,7 @@ namespace Amanhecer.ConfluentKafka.Configurations;
 /// Configures the Kafka gateway: the cluster connection, the publications and the
 /// subscriptions used by the messaging pipeline.
 /// </summary>
-public class ConfluentKafkaConfigurator : IInboxConfigurator
+public class ConfluentKafkaConfigurator : IInboxConfigurator, IOutboxConfigurator
 {
     private string? _bootstrapServers;
 
@@ -200,6 +200,8 @@ public class ConfluentKafkaConfigurator : IInboxConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal IGateway CreateGateway()
     {

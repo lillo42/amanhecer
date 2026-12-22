@@ -13,7 +13,7 @@ namespace Amanhecer.Dekaf.Configurations;
 /// Configures the Kafka gateway: the cluster connection, the publications and the
 /// subscriptions used by the messaging pipeline.
 /// </summary>
-public class DekafConfigurator : IInboxConfigurator
+public class DekafConfigurator : IInboxConfigurator, IOutboxConfigurator
 {
     private string? _bootstrapServers;
 
@@ -201,6 +201,8 @@ public class DekafConfigurator : IInboxConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal IGateway CreateGateway()
     {

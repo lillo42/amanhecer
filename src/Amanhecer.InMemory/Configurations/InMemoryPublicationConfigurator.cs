@@ -16,7 +16,7 @@ namespace Amanhecer.InMemory.Configurations;
 /// Configures an in-memory publication: the routing key used to resolve it, the target queue,
 /// the message mapper, and default message attributes.
 /// </summary>
-public class InMemoryPublicationConfigurator
+public class InMemoryPublicationConfigurator : IOutboxConfigurator
 {
     private string? _name;
 
@@ -366,6 +366,8 @@ public class InMemoryPublicationConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal InMemoryPublication ToPublication()
     {

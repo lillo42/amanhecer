@@ -11,7 +11,7 @@ namespace Amanhecer.InMemory.Configurations;
 /// Configures the in-memory gateway: the publications and subscriptions used by the
 /// messaging pipeline.
 /// </summary>
-public class InMemoryConfigurator : IInboxConfigurator
+public class InMemoryConfigurator : IInboxConfigurator, IOutboxConfigurator
 {
     private readonly List<InMemoryPublication> _publications = [];
     private readonly List<InMemorySubscription> _subscriptions = [];
@@ -137,6 +137,8 @@ public class InMemoryConfigurator : IInboxConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal IGateway CreateGateway()
     {

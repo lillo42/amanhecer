@@ -18,7 +18,7 @@ namespace Amanhecer.RabbitMq.Configurations;
 /// with, the message mapper used to build them, and the default message attributes applied
 /// to them.
 /// </summary>
-public class RabbitMqPublicationConfigurator
+public class RabbitMqPublicationConfigurator : IOutboxConfigurator
 {
     private string? _name;
 
@@ -416,6 +416,8 @@ public class RabbitMqPublicationConfigurator
         _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
         return this;
     }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
 
     internal RabbitMqPublication ToPublication()
     {

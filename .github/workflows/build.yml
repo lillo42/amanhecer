@@ -104,6 +104,39 @@ jobs:
       - name: "Test RabbitMQ Streams (requires the broker service with the stream plugin; TUnit timeout: 10 minutes)"
         run: dotnet test tests/Amanhecer.RabbitMq.Streams.Tests/Amanhecer.RabbitMq.Streams.Tests.csproj --configuration Release
 
+  postgres:
+    needs: build
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: amanhecer
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+
+      - name: Restore
+        run: dotnet restore Amanhecer.slnx
+
+      - name: "Test PostgreSQL (requires the database service; TUnit timeout: 10 minutes)"
+        env:
+          AMANHECER_POSTGRES_CONNECTION_STRING: "Host=localhost;Database=amanhecer;Username=postgres;Password=postgres"
+        run: dotnet test tests/Amanhecer.Postgres.Tests/Amanhecer.Postgres.Tests.csproj --configuration Release
+
   kafka:
     needs: build
     runs-on: ubuntu-latest

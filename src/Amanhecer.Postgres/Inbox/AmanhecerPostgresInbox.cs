@@ -1,6 +1,8 @@
 using System;
 using System.Data.Common;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Extensions;
 using Amanhecer.Abstractions.Messaging;
@@ -31,8 +33,46 @@ namespace Amanhecer.Postgres.Inbox;
 /// index on <c>at</c> so the cleanup batch deletes remain efficient.
 /// </remarks>
 public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration configuration)
-    : AmanhecerRdsInbox(configuration)
+    : AmanhecerRdsInbox(configuration), IProvisionableStore
 {
+    /// <inheritdoc cref="IProvisionableStore.ProvisionAsync"/>
+    /// <remarks>
+    /// The strategy the configuration declares decides what runs:
+    /// <see cref="StoreProvisionerStrategy.AssumeExists"/> performs no action (the store
+    /// is created outside the application), <see cref="StoreProvisionerStrategy.ValidateIfExists"/>
+    /// fails with an <see cref="InvalidOperationException"/> when the table is missing,
+    /// and <see cref="StoreProvisionerStrategy.CreateIfNotExists"/> creates the schema
+    /// (when configured), table and indexes through the
+    /// <see cref="AmanhecerPostgresInboxProvisioner"/>.
+    /// </remarks>
+    public async ValueTask ProvisionAsync(CancellationToken cancellationToken = default)
+    {
+        var provisioner = new AmanhecerPostgresInboxProvisioner(Configuration);
+
+        switch (Configuration.ProvisionerStrategy)
+        {
+            case StoreProvisionerStrategy.AssumeExists:
+                break;
+            case StoreProvisionerStrategy.ValidateIfExists:
+                if (!await provisioner.ExistsAsync(cancellationToken))
+                {
+                    throw new InvalidOperationException(
+                        $"The inbox table '{GetSchema()}'.'{GetTable()}' does not exist. Create it " +
+                        $"with the '{nameof(AmanhecerPostgresInboxProvisioner)}' or configure the " +
+                        $"'{StoreProvisionerStrategy.CreateIfNotExists}' provisioner strategy.");
+                }
+
+                break;
+            case StoreProvisionerStrategy.CreateIfNotExists:
+                await provisioner.ProvisionAsync(cancellationToken);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(
+                    nameof(Configuration.ProvisionerStrategy), Configuration.ProvisionerStrategy,
+                    "The provisioner strategy is not supported.");
+        }
+    }
+
     /// <summary>
     /// Gets or sets the transaction manager that opens PostgreSQL connections.
     /// </summary>

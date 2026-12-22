@@ -1,4 +1,5 @@
 using System.Data;
+using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Inboxes;
 
 namespace Amanhecer.Messaging.Inboxes;
@@ -29,6 +30,16 @@ public abstract class AmanhecerRdsInboxConfiguration(string connectionString) : 
     /// Gets or sets the schema the inbox table lives in, if any.
     /// </summary>
     public string? Schema { get; set; }
+
+    /// <summary>
+    /// Gets or sets the provisioner strategy the store applies when the gateway
+    /// provisioning prepares it: assume it exists (no action), validate it exists (fail
+    /// when missing) or create it when missing. Defaults to
+    /// <see cref="StoreProvisionerStrategy.AssumeExists"/>, so no data definition runs
+    /// unless it is asked for — create the store with the PostgreSQL provisioner or opt
+    /// into <see cref="StoreProvisionerStrategy.CreateIfNotExists"/>.
+    /// </summary>
+    public StoreProvisionerStrategy ProvisionerStrategy { get; set; } = StoreProvisionerStrategy.AssumeExists;
 
     /// <summary>
     /// Gets or sets the name of the table the inbox entries are stored in.

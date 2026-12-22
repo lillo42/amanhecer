@@ -42,6 +42,36 @@ public partial class AmanhecerPostgresInboxProvisioner(AmanhecerRdsInboxConfigur
         await ExecuteAsync(connection, string.Format(CreateAtIndex, schema, GetTable()), cancellationToken);
     }
 
+    /// <summary>
+    /// Determines whether the inbox table exists in the configured schema. The schema
+    /// itself is not required to exist: a missing schema means a missing table.
+    /// </summary>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns><c>true</c> when the table exists; otherwise <c>false</c>.</returns>
+    public async ValueTask<bool> ExistsAsync(CancellationToken cancellationToken = default)
+    {
+#if NETFRAMEWORK || NETSTANDARD
+        using var connection = new NpgsqlConnection(configuration.ConnectionString);
+#else
+        await using var connection = new NpgsqlConnection(configuration.ConnectionString);
+#endif
+        await connection.OpenAsync(cancellationToken);
+
+#if NETFRAMEWORK || NETSTANDARD
+        using var command = connection.CreateCommand();
+#else
+        await using var command = connection.CreateCommand();
+#endif
+        command.CommandText = Exists;
+        command.CommandTimeout = configuration.CommandTimeout;
+        command.Parameters.AddWithValue("@Schema", GetSchema());
+        command.Parameters.AddWithValue("@Table", GetTable());
+
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+
+        return result is bool exists && exists;
+    }
+
     private async Task ExecuteAsync(NpgsqlConnection connection, string commandText, CancellationToken cancellationToken)
     {
 #if NETFRAMEWORK || NETSTANDARD
@@ -77,5 +107,13 @@ public partial class AmanhecerPostgresInboxProvisioner(AmanhecerRdsInboxConfigur
     private const string CreateAtIndex =
         """
         CREATE INDEX IF NOT EXISTS "{1}_at_idx" ON "{0}"."{1}" ("at");
+        """;
+
+    private const string Exists =
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+                WHERE table_schema = @Schema AND table_name = @Table
+        );
         """;
 }

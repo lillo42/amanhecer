@@ -50,8 +50,46 @@ namespace Amanhecer.Postgres.Outbox;
 /// published inline instead of waiting for a producer confirmation.
 /// </remarks>
 public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration configuration)
-    : AmanhecerRdsOutbox(configuration)
+    : AmanhecerRdsOutbox(configuration), IProvisionableStore
 {
+    /// <inheritdoc cref="IProvisionableStore.ProvisionAsync"/>
+    /// <remarks>
+    /// The strategy the configuration declares decides what runs:
+    /// <see cref="StoreProvisionerStrategy.AssumeExists"/> performs no action (the store
+    /// is created outside the application), <see cref="StoreProvisionerStrategy.ValidateIfExists"/>
+    /// fails with an <see cref="InvalidOperationException"/> when the table is missing,
+    /// and <see cref="StoreProvisionerStrategy.CreateIfNotExists"/> creates the schema
+    /// (when configured), table and indexes through the
+    /// <see cref="AmanhecerPostgresOutboxProvisioner"/>.
+    /// </remarks>
+    public async ValueTask ProvisionAsync(CancellationToken cancellationToken = default)
+    {
+        var provisioner = new AmanhecerPostgresOutboxProvisioner(Configuration);
+
+        switch (Configuration.ProvisionerStrategy)
+        {
+            case StoreProvisionerStrategy.AssumeExists:
+                break;
+            case StoreProvisionerStrategy.ValidateIfExists:
+                if (!await provisioner.ExistsAsync(cancellationToken))
+                {
+                    throw new InvalidOperationException(
+                        $"The outbox table '{GetSchema()}'.'{GetTable()}' does not exist. Create it " +
+                        $"with the '{nameof(AmanhecerPostgresOutboxProvisioner)}' or configure the " +
+                        $"'{StoreProvisionerStrategy.CreateIfNotExists}' provisioner strategy.");
+                }
+
+                break;
+            case StoreProvisionerStrategy.CreateIfNotExists:
+                await provisioner.ProvisionAsync(cancellationToken);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(
+                    nameof(Configuration.ProvisionerStrategy), Configuration.ProvisionerStrategy,
+                    "The provisioner strategy is not supported.");
+        }
+    }
+
     /// <inheritdoc cref="AmanhecerRdsOutbox.TransactionManager"/>
     public override ITransactionManager TransactionManager
     {

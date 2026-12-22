@@ -1,4 +1,5 @@
 using System.Data;
+using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Outboxes;
 
 namespace Amanhecer.Messaging.Outboxes;
@@ -37,6 +38,16 @@ public abstract class AmanhecerRdsOutboxConfiguration(string connectionString) :
     /// Gets or sets the name of the table the outbox entries are stored in.
     /// </summary>
     public string? Table { get; set; }
+
+    /// <summary>
+    /// Gets or sets the provisioner strategy the store applies when the gateway
+    /// provisioning prepares it: assume it exists (no action), validate it exists (fail
+    /// when missing) or create it when missing. Defaults to
+    /// <see cref="StoreProvisionerStrategy.AssumeExists"/>, so no data definition runs
+    /// unless it is asked for — create the store with the PostgreSQL provisioner or opt
+    /// into <see cref="StoreProvisionerStrategy.CreateIfNotExists"/>.
+    /// </summary>
+    public StoreProvisionerStrategy ProvisionerStrategy { get; set; } = StoreProvisionerStrategy.AssumeExists;
 
     /// <summary>
     /// Gets or sets the isolation level the transaction manager begins database

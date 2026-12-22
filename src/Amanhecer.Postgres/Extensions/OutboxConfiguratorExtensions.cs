@@ -1,4 +1,5 @@
 using System;
+using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Outboxes;
 using Amanhecer.Postgres.Outbox;
 
@@ -22,13 +23,20 @@ public static class OutboxConfiguratorExtensions
     /// <param name="connectionString">The connection string used to connect to PostgreSQL.</param>
     /// <param name="configure">An optional delegate that configures the outbox: its schema, table,
     /// publish polling behaviour and cleanup.</param>
+    /// <param name="provisionerStrategy">How the gateway provisioning prepares the store: assume it exists
+    /// (the default — no data definition runs), validate it exists (fails when missing) or create it when
+    /// missing. The provisioning runs when the gateway is first used.</param>
     /// <returns>The configurator instance, for method chaining.</returns>
     public static TConfigurator UsePostgresOutbox<TConfigurator>(this TConfigurator configurator,
         string connectionString,
-        Action<AmanhecerPostgresOutboxConfiguration>? configure = null)
+        Action<AmanhecerPostgresOutboxConfiguration>? configure = null,
+        StoreProvisionerStrategy provisionerStrategy = StoreProvisionerStrategy.AssumeExists)
         where TConfigurator : IOutboxConfigurator
     {
-        var configuration = new AmanhecerPostgresOutboxConfiguration(connectionString);
+        var configuration = new AmanhecerPostgresOutboxConfiguration(connectionString)
+        {
+            ProvisionerStrategy = provisionerStrategy
+        };
         configure?.Invoke(configuration);
 
         configurator.UseOutbox(new AmanhecerPostgresOutbox(configuration));

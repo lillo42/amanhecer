@@ -1,4 +1,5 @@
 using System;
+using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Inboxes;
 
 namespace Amanhecer.Configurator;
@@ -20,13 +21,20 @@ public static class InboxConfiguratorExtensions
     /// <param name="connectionString">The connection string used to connect to PostgreSQL.</param>
     /// <param name="configure">An optional delegate that configures the inbox: its schema, table, deduplication
     /// mode, duplicate action and cleanup.</param>
+    /// <param name="provisionerStrategy">How the gateway provisioning prepares the store: assume it exists
+    /// (the default — no data definition runs), validate it exists (fails when missing) or create it when
+    /// missing. The provisioning runs when the gateway is first used.</param>
     /// <returns>The configurator instance, for method chaining.</returns>
     public static TConfigurator UsePostgresInbox<TConfigurator>(this TConfigurator configurator,
         string connectionString,
-        Action<Amanhecer.Postgres.Inbox.AmanhecerPostgresInboxConfiguration>? configure = null)
+        Action<Amanhecer.Postgres.Inbox.AmanhecerPostgresInboxConfiguration>? configure = null,
+        StoreProvisionerStrategy provisionerStrategy = StoreProvisionerStrategy.AssumeExists)
         where TConfigurator : IInboxConfigurator
     {
-        var configuration = new Amanhecer.Postgres.Inbox.AmanhecerPostgresInboxConfiguration(connectionString);
+        var configuration = new Amanhecer.Postgres.Inbox.AmanhecerPostgresInboxConfiguration(connectionString)
+        {
+            ProvisionerStrategy = provisionerStrategy
+        };
         configure?.Invoke(configuration);
 
         configurator.UseInbox(new Amanhecer.Postgres.Inbox.AmanhecerPostgresInbox(configuration));

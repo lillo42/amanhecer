@@ -32,10 +32,10 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
         ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
-        if (transaction is not AmanhecerRdsTransaction rdsTransaction)
+        if (transaction is not IRdsTransaction rdsTransaction)
         {
             throw new ArgumentException(
-                $"The transaction must be an '{nameof(AmanhecerRdsTransaction)}', but got " +
+                $"The transaction must be an '{nameof(IRdsTransaction)}', but got " +
                 $"'{transaction.GetType().Name}'. Ensure the inbox is used with a transaction " +
                 "begun by its transaction manager.",
                 nameof(transaction));
@@ -67,10 +67,10 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
         ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
-        if (transaction is not AmanhecerRdsTransaction rdsTransaction)
+        if (transaction is not IRdsTransaction rdsTransaction)
         {
             throw new ArgumentException(
-                $"The transaction must be an '{nameof(AmanhecerRdsTransaction)}', but got " +
+                $"The transaction must be an '{nameof(IRdsTransaction)}', but got " +
                 $"'{transaction.GetType().Name}'. Ensure the inbox is used with a transaction " +
                 "begun by its transaction manager.",
                 nameof(transaction));
@@ -96,10 +96,10 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
         ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
-        if (transaction is not AmanhecerRdsTransaction rdsTransaction)
+        if (transaction is not IRdsTransaction rdsTransaction)
         {
             throw new ArgumentException(
-                $"The transaction must be an '{nameof(AmanhecerRdsTransaction)}', but got " +
+                $"The transaction must be an '{nameof(IRdsTransaction)}', but got " +
                 $"'{transaction.GetType().Name}'. Ensure the inbox is used with a transaction " +
                 "begun by its transaction manager.",
                 nameof(transaction));

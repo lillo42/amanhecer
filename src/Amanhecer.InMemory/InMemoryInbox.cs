@@ -44,11 +44,14 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
     private const int CompactionBatchFraction = 8;
 
     private readonly string? _keyPrefix = string.IsNullOrEmpty(keyPrefix) ? null : keyPrefix;
-    private readonly int _entryLimit = entryLimit >= -1
-        ? entryLimit
-        : throw new ArgumentOutOfRangeException(nameof(entryLimit), "The entry limit must be -1 (disabled) or a positive number.");
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _messages = [];
+
+    private readonly int _entryLimit = entryLimit >= -1
+        ? entryLimit
+        : throw new ArgumentOutOfRangeException(nameof(entryLimit),
+            "The entry limit must be -1 (disabled) or a positive number.");
+
 
     /// <inheritdoc cref="IInbox.TransactionManager"/>
     public ITransactionManager TransactionManager
@@ -66,7 +69,8 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
     /// becomes permanent on commit and is removed on rollback. A message recorded before
     /// stays recorded — the first writer wins, as with the relational inboxes.
     /// </remarks>
-    public ValueTask<InboxStoreResponse> StoreAsync(Message message, ITransaction transaction, CancellationToken cancellationToken = default)
+    public ValueTask<InboxStoreResponse> StoreAsync(Message message, ITransaction transaction,
+        CancellationToken cancellationToken = default)
     {
         var inMemoryTransaction = ValidateTransaction(transaction);
 
@@ -87,15 +91,16 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
     }
 
     /// <inheritdoc cref="IInbox.ExistsAsync"/>
-    public ValueTask<bool> ExistsAsync(Message message, ITransaction transaction, CancellationToken cancellationToken = default)
+    public ValueTask<bool> ExistsAsync(Message message, ITransaction transaction,
+        CancellationToken cancellationToken = default)
     {
         ValidateTransaction(transaction);
 
         var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
 
         var id = _keyPrefix == null
-            ? $"{subscription.Name}:{message.Id}"
-            : $"{_keyPrefix}:{subscription.Name}:{message.Id}";
+            ? $"inbox:{subscription.Name}:{message.Id}"
+            : $"inbox:{_keyPrefix}:{subscription.Name}:{message.Id}";
 
         return new ValueTask<bool>(_messages.ContainsKey(id));
     }
@@ -118,7 +123,9 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
                 break;
             }
 
-            if (keyValuePair.Value < before && _messages.TryRemove(keyValuePair.Key, out _))
+            if (keyValuePair.Value < before 
+                && keyValuePair.Key.StartsWith("inbox")
+                && _messages.TryRemove(keyValuePair.Key, out _))
             {
                 batchSize--;
             }

@@ -1,3 +1,4 @@
+using System.Data;
 using Amanhecer.Abstractions.Messaging.Inboxes;
 
 namespace Amanhecer.Messaging.Inboxes;
@@ -33,4 +34,20 @@ public abstract class AmanhecerRdsInboxConfiguration(string connectionString) : 
     /// Gets or sets the name of the table the inbox entries are stored in.
     /// </summary>
     public string? Table { get; set; }
+    
+    /// <summary>
+    /// Gets or sets the isolation level the transaction manager begins database
+    /// transactions at. Defaults to <see cref="IsolationLevel.ReadCommitted"/>.
+    /// </summary>
+    public IsolationLevel IsolationLevel { get; set; } = IsolationLevel.ReadCommitted;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the transaction manager enlists the
+    /// connection in a <c>System.Transactions.TransactionScope</c> instead of beginning a
+    /// command-bound database transaction, so handler code that expects
+    /// <c>Transaction.Current</c> joins the same commit. Defaults to <c>false</c>. Note
+    /// that enlisting a second connection in the same scope promotes it to a distributed
+    /// transaction, which PostgreSQL rejects.
+    /// </summary>
+    public bool UseTransactionScope { get; set; }
 }

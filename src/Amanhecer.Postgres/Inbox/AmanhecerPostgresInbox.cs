@@ -37,7 +37,11 @@ public partial class AmanhecerPostgresInbox(AmanhecerRdsInboxConfiguration confi
     /// Gets or sets the transaction manager that opens PostgreSQL connections.
     /// </summary>
     public override ITransactionManager TransactionManager { get; set; } =
-        new AmanhecerPostgresTransactionManager(configuration.ConnectionString, configuration.CreateTransaction);
+        new AmanhecerPostgresTransactionManager(
+            configuration.ConnectionString,
+            configuration.CreateTransaction,
+            configuration.IsolationLevel,
+            configuration.UseTransactionScope);
 
     /// <summary>
     /// Creates the PostgreSQL insert command for the consumed message: a bare message id

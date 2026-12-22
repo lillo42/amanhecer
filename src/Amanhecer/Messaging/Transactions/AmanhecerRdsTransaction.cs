@@ -10,7 +10,7 @@ namespace Amanhecer.Messaging.Transactions;
 /// </summary>
 /// <param name="connection">The connection the transaction runs on.</param>
 /// <param name="transaction">The underlying database transaction, if any.</param>
-public partial class AmanhecerRdsTransaction(DbConnection connection, DbTransaction? transaction) : ITransaction, IDisposable
+public partial class AmanhecerRdsTransaction(DbConnection connection, DbTransaction? transaction) : IRdsTransaction, IDisposable
 {
     /// <summary>
     /// Gets the connection the transaction runs on.

@@ -6,6 +6,10 @@ using Amanhecer.Abstractions.Extensions;
 using Amanhecer.Abstractions.Messaging;
 using Amanhecer.Abstractions.Messaging.Inboxes;
 using Amanhecer.Abstractions.Messaging.Transactions;
+#if !NETSTANDARD
+using System.Transactions;
+#endif
+using Amanhecer.Messaging.Transactions;
 using Microsoft.Extensions.Logging;
 
 namespace Amanhecer.Messaging.Middlewares;
@@ -44,6 +48,20 @@ public partial class InboxMiddleware(ITransactionAccessor accessor, ILogger<Inbo
         var previous = accessor.Transaction;
         accessor.Transaction = transaction.Inner;
 
+#if !NETSTANDARD
+        var scope = transaction.Inner as AmanhecerTransactionScope;
+        var previousAmbient = scope?.Ambient != null ? Transaction.Current : null;
+
+        if (scope?.Ambient != null)
+        {
+            // Handler code that expects Transaction.Current — auto-enlisting commands, an
+            // EF6 DbContext — joins the scope's transaction. The ambient context set
+            // inside the awaited call that created the scope is not visible here, so it
+            // is assigned explicitly and restored below.
+            Transaction.Current = scope.Ambient;
+        }
+#endif
+
         try
         {
             var response = await inbox.StoreAsync(message, transaction.Inner, context.CancellationToken)
@@ -74,17 +92,41 @@ public partial class InboxMiddleware(ITransactionAccessor accessor, ILogger<Inbo
         {
             // Log the handling failure, then roll back what this middleware owns so the
             // inbox insert is not left dangling until disposal; a borrowed transaction is
-            // no-op'd by InnerTransaction and left to its outer scope. The token is
-            // deliberately CancellationToken.None: when the failure is a cancellation, a
-            // rollback issued with the ambient token would throw instead of running.
+            // no-op'd by InnerTransaction and left to its outer scope. The rollback is
+            // guarded so a failure on a broken connection cannot mask the original
+            // exception. The token is deliberately CancellationToken.None: when the
+            // failure is a cancellation, a rollback issued with the ambient token would
+            // throw instead of running.
             Logger.Failure(logger, message.Id, subscription.Name, exception);
-            await transaction.RollbackAsync(CancellationToken.None)
+            await RollbackAsync(transaction, message.Id, subscription.Name)
                 .ConfigureAwait(context.ContinueOnCapturedContext);
             throw;
         }
         finally
         {
+#if !NETSTANDARD
+            if (scope != null)
+            {
+                Transaction.Current = previousAmbient;
+            }
+#endif
             accessor.Transaction = previous;
+        }
+    }
+
+
+    // Rolls the middleware's owned transaction back, swallowing failures: when the
+    // original exception is a dead connection, the rollback fails the same way, and
+    // letting it escape would replace the caller's actual error.
+    private async Task RollbackAsync(InnerTransaction transaction, string messageId, string subscriptionName)
+    {
+        try
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+        catch (Exception rollbackException)
+        {
+            Logger.RollbackFailed(logger, messageId, subscriptionName, rollbackException);
         }
     }
 
@@ -124,6 +166,10 @@ public partial class InboxMiddleware(ITransactionAccessor accessor, ILogger<Inbo
         [LoggerMessage(LogLevel.Error,
             "Failed to process message {MessageId} for subscription {SubscriptionName}")]
         public static partial void Failure(ILogger logger, string messageId, string subscriptionName, Exception exception);
+
+        [LoggerMessage(LogLevel.Warning,
+            "Failed to roll back the transaction for message {MessageId} of subscription {SubscriptionName}")]
+        public static partial void RollbackFailed(ILogger logger, string messageId, string subscriptionName, Exception exception);
     }
 
     /// <summary>

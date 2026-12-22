@@ -11,6 +11,11 @@ using Amanhecer.Messaging.Middlewares;
 using Amanhecer.Messaging.Transactions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
+using System.Transactions;
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Amanhecer.Tests.Middlewares;
 
@@ -93,6 +98,28 @@ public class InboxMiddlewareTests
         await Assert.That(transaction.RollbackCalls).IsEqualTo(0);
     }
 
+    [Test]
+    public async Task When_The_Transaction_Is_A_Transaction_Scope_The_Pipeline_Should_See_The_Ambient_Transaction()
+    {
+        var scopeTransaction = new AmanhecerTransactionScope(
+            new FakeDbConnection(),
+            new TransactionScope(TransactionScopeOption.Required, TransactionScopeAsyncFlowOption.Enabled));
+        var inbox = new FakeInbox(InboxStoreResponse.Inserted, transactionManager: new ScopedTransactionManager(scopeTransaction));
+        var (context, _) = CreateContext(inbox);
+        System.Transactions.Transaction? seenByNext = null;
+        Func<AmanhecerContext, ValueTask> next = _ =>
+        {
+            seenByNext = System.Transactions.Transaction.Current;
+            return new ValueTask();
+        };
+        var middleware = new InboxMiddleware(new AmanhecerTransactionAccessor(), NullLogger<InboxMiddleware>.Instance);
+
+        await middleware.ExecuteAsync(context, next);
+
+        await Assert.That(seenByNext).IsEqualTo(scopeTransaction.Ambient);
+        await Assert.That(System.Transactions.Transaction.Current).IsNull();
+    }
+
     private InboxMiddleware CreateMiddleware(FakeInbox inbox, out FakeTransaction transaction)
     {
         transaction = ((FakeTransactionManager)inbox.TransactionManager).Transaction;
@@ -119,9 +146,9 @@ public class InboxMiddlewareTests
         });
     }
 
-    private class FakeInbox(InboxStoreResponse response, InboxConfiguration? configuration = null) : IInbox
+    private class FakeInbox(InboxStoreResponse response, InboxConfiguration? configuration = null, ITransactionManager? transactionManager = null) : IInbox
     {
-        public ITransactionManager TransactionManager { get; set; } = new FakeTransactionManager();
+        public ITransactionManager TransactionManager { get; set; } = transactionManager ?? new FakeTransactionManager();
 
         public InboxConfiguration Configuration { get; } = configuration ?? new InboxConfiguration();
 
@@ -158,6 +185,50 @@ public class InboxMiddlewareTests
         public ValueTask<ITransaction> BeginAsync(CancellationToken cancellationToken = default)
         {
             return new ValueTask<ITransaction>(Transaction);
+        }
+    }
+
+    private class ScopedTransactionManager(AmanhecerTransactionScope transaction) : ITransactionManager
+    {
+        public ValueTask<ITransaction> BeginAsync(CancellationToken cancellationToken = default)
+        {
+            return new ValueTask<ITransaction>(transaction);
+        }
+    }
+
+    private sealed class FakeDbConnection : DbConnection
+    {
+        [AllowNull]
+        public override string ConnectionString
+        {
+            get => field ?? string.Empty;
+            set => field = value;
+        }
+
+        public override string Database => "fake";
+
+        public override string DataSource => "fake";
+
+        public override string ServerVersion => "0.0";
+
+        public override ConnectionState State => ConnectionState.Open;
+
+        public override void ChangeDatabase(string databaseName) { }
+
+        public override void Close() { }
+
+        public override void Open() { }
+
+        public override void EnlistTransaction(System.Transactions.Transaction? transaction) { }
+
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
+        {
+            throw new NotSupportedException();
+        }
+
+        protected override DbCommand CreateDbCommand()
+        {
+            throw new NotSupportedException();
         }
     }
 

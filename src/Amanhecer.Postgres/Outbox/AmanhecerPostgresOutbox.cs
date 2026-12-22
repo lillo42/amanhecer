@@ -31,7 +31,8 @@ namespace Amanhecer.Postgres.Outbox;
 /// <param name="configuration">The configuration of the outbox, including the connection
 /// string, schema and table.</param>
 /// <remarks>
-/// The outbox table must already exist in the configured schema. It must define the
+/// The outbox table must exist in the configured schema (or be created by an
+/// <see cref="AmanhecerPostgresOutboxProvisioner"/>). It must define the
 /// primary key <c>(publication_name, message_id)</c> — the constraint the deposit
 /// deduplication arbitrates on — and the columns <c>inserted_at timestamptz NOT NULL
 /// DEFAULT clock_timestamp()</c>, <c>visible_timeout timestamptz NULL</c>,

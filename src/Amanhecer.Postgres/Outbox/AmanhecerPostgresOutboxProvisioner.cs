@@ -1,0 +1,87 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Amanhecer.Messaging.Outboxes;
+using Npgsql;
+
+namespace Amanhecer.Postgres.Outbox;
+
+/// <summary>
+/// Provisions the PostgreSQL schema, table and indexes an
+/// <see cref="AmanhecerPostgresOutbox"/> relies on, creating each object only when it does
+/// not exist. Run at startup (or in a migration) before publishing: the primary key on
+/// <c>(publication_name, message_id)</c> is what the outbox's deposit deduplication
+/// arbitrates on, so the outbox is not correct without it.
+/// </summary>
+/// <param name="configuration">The configuration of the outbox whose store is provisioned.</param>
+public partial class AmanhecerPostgresOutboxProvisioner(AmanhecerRdsOutboxConfiguration configuration)
+{
+    /// <summary>
+    /// Creates the outbox schema (when configured), table and indexes when they do not
+    /// exist. Safe to run on every startup.
+    /// </summary>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the store is provisioned.</returns>
+    public async ValueTask ProvisionAsync(CancellationToken cancellationToken = default)
+    {
+#if NETFRAMEWORK || NETSTANDARD
+        using var connection = new NpgsqlConnection(configuration.ConnectionString);
+#else
+        await using var connection = new NpgsqlConnection(configuration.ConnectionString);
+#endif
+        await connection.OpenAsync(cancellationToken);
+
+        var schema = GetSchema();
+
+        if (!string.Equals(schema, "public", StringComparison.OrdinalIgnoreCase))
+        {
+            await ExecuteAsync(connection, string.Format(CreateSchema, schema), cancellationToken);
+        }
+
+        await ExecuteAsync(connection, string.Format(CreateTable, schema, GetTable()), cancellationToken);
+        await ExecuteAsync(connection, string.Format(CreatePendingIndex, schema, GetTable()), cancellationToken);
+    }
+
+    private async Task ExecuteAsync(NpgsqlConnection connection, string commandText, CancellationToken cancellationToken)
+    {
+#if NETFRAMEWORK || NETSTANDARD
+        using var command = connection.CreateCommand();
+#else
+        await using var command = connection.CreateCommand();
+#endif
+        command.CommandText = commandText;
+        command.CommandTimeout = configuration.CommandTimeout;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private string GetSchema() => configuration.Schema ?? "public";
+
+    private string GetTable() => configuration.Table ?? "amanhecer_outbox";
+
+    private const string CreateSchema =
+        """
+        CREATE SCHEMA IF NOT EXISTS "{0}";
+        """;
+
+    private const string CreateTable =
+        """
+        CREATE TABLE IF NOT EXISTS "{0}"."{1}" (
+            "message_id" text NOT NULL,
+            "publication_name" text NOT NULL,
+            "inserted_at" timestamptz NOT NULL DEFAULT clock_timestamp(),
+            "visible_timeout" timestamptz NULL,
+            "attempts" int NOT NULL DEFAULT 0,
+            "payload" jsonb NULL,
+            CONSTRAINT "{1}_pkey" PRIMARY KEY ("publication_name", "message_id")
+        );
+        """;
+
+    // Covers the deposit-claim fast path: never-claimed rows, oldest first. Lapsed claims
+    // re-enter the claim through the OR branch, which the planner resolves over the small
+    // set of rows the published-entry deletes leave behind.
+    private const string CreatePendingIndex =
+        """
+        CREATE INDEX IF NOT EXISTS "{1}_pending_idx" ON "{0}"."{1}" ("inserted_at")
+            WHERE "visible_timeout" IS NULL;
+        """;
+}

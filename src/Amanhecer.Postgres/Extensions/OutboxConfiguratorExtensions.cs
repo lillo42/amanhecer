@@ -13,10 +13,9 @@ public static class OutboxConfiguratorExtensions
     /// Attaches an <see cref="AmanhecerPostgresOutbox"/> to the configurator, making
     /// published messages durable by recording them in PostgreSQL before dispatch: the
     /// entry commits together with the handling it belongs to, and the outbox publisher
-    /// drains it to the transport afterwards. The outbox table must exist (the
-    /// schema contract is documented on <see cref="AmanhecerPostgresOutbox"/>) with the
-    /// primary key on <c>(publication_name, message_id)</c> the deposit deduplication
-    /// arbitrates on.
+    /// drains it to the transport afterwards. The outbox table must exist (or be created
+    /// by an <see cref="AmanhecerPostgresOutboxProvisioner"/>) with the primary key on
+    /// <c>(publication_name, message_id)</c> the deposit deduplication arbitrates on.
     /// </summary>
     /// <typeparam name="TConfigurator">The type of the configurator, returned unchanged so configuration can chain.</typeparam>
     /// <param name="configurator">The configurator to attach the outbox to.</param>

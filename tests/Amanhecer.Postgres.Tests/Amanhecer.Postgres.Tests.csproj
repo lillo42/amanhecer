@@ -17,6 +17,7 @@
     <ItemGroup>
         <ProjectReference Include="..\..\src\Amanhecer.Postgres\Amanhecer.Postgres.csproj" />
         <ProjectReference Include="..\..\src\Amanhecer.InMemory\Amanhecer.InMemory.csproj" />
+        <ProjectReference Include="..\Amanhecer.Messaging.Base.Tests\Amanhecer.Messaging.Base.Tests.csproj" />
     </ItemGroup>
 
 </Project>

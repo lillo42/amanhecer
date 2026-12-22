@@ -119,6 +119,29 @@ a different database.
 dotnet run --project tests/Amanhecer.Postgres.Tests -f net10.0
 ```
 
+## Inbox and outbox provider contract tests
+
+`tests/Amanhecer.Messaging.Base.Tests/Stores` contains the provider-agnostic `InboxTests<TInbox>` and `OutboxTests<TOutbox>` contracts. They cover deduplication, transactions, existence or claiming, publication, cleanup, message round-tripping, concurrency, and cancellation. Every store provider runs these contracts against its real implementation.
+
+To add a provider:
+
+1. Reference `Amanhecer.Messaging.Base.Tests` from the provider's test project.
+2. Implement `InboxTestFixture<TInbox>` or `OutboxTestFixture<TOutbox>`. The fixture creates an isolated store for each test, disposes its resources, and implements `StoreAtAsync` or `DepositAtAsync` to make retention tests deterministic.
+3. Inherit the contract and mark the concrete class with `[InheritsTests]`:
+
+```csharp
+[InheritsTests]
+public sealed class ExampleInboxTests : InboxTests<ExampleInbox>
+{
+    protected override async ValueTask<InboxTestFixture<ExampleInbox>> CreateFixtureAsync()
+    {
+        return await ExampleInboxFixture.CreateAsync();
+    }
+}
+```
+
+The in-memory and PostgreSQL test projects contain complete fixtures. PostgreSQL runs the inbox contract in both `Simple` and `Full` modes. Provider-specific behavior such as compaction, gateway prefixes, insertion ordering, and database diagnostics remains in the concrete provider suites.
+
 ## Project layout
 
 - `src/Amanhecer.Abstractions` — interfaces, base classes, attributes and contexts.
@@ -136,5 +159,5 @@ dotnet run --project tests/Amanhecer.Postgres.Tests -f net10.0
 - `samples/Simple`, `samples/Middleware` — console examples.
 - `samples/InMemory` — a broker-free example using the in-memory transport.
 - `samples/RabbitMqQuorum` — RabbitMQ example using a quorum queue.
-- `tests/Amanhecer.Messaging.Base.Tests` — transport-agnostic messaging gateway contract tests; new transports inherit them.
+- `tests/Amanhecer.Messaging.Base.Tests` — transport-agnostic messaging gateway and store-provider contract tests; new transports and inbox/outbox providers inherit them.
 - `tests/*` — unit and integration tests (TUnit).

@@ -76,6 +76,7 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
     public ValueTask<IEnumerable<Message>> GetMessagesToBePublishAsync(DateTimeOffset invisibleUntil, int batchSize,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var now = _timeProvider.GetUtcNow();
         var messages = new List<Message>();
 
@@ -113,6 +114,7 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
     public ValueTask<OutboxStoreResponse> DepositAsync(Message message, ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var inMemoryTransaction = ValidateTransaction(transaction);
 
         var publication = message.GetRequiredMetadata<IPublication>(MetadataName.Publication);
@@ -139,6 +141,7 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
     /// </remarks>
     public ValueTask MarkAsPublishedAsync(string messageId, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         foreach (var keyValuePair in _messages.ToArray())
         {
             if (string.Equals(keyValuePair.Value.Message.Id, messageId, StringComparison.Ordinal))
@@ -159,6 +162,7 @@ public class InMemoryOutbox(string? keyPrefix = null, int entryLimit = -1, TimeP
     public ValueTask CleanupAsync(DateTimeOffset before, int batchSize, ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateTransaction(transaction);
 
         foreach (var keyValuePair in _messages.ToArray())

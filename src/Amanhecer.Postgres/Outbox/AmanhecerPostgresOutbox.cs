@@ -167,7 +167,11 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
     /// </remarks>
     protected override bool IsDuplicated(Exception ex)
     {
-        return ex is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
+        return ex is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: var constraintName
+        } && string.Equals(constraintName, $"{GetTable()}_pkey", StringComparison.Ordinal);
     }
 
     // Creates a command on the transaction's connection and validates the connection is
@@ -193,7 +197,7 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
     private const string Deposit =
         """
         INSERT INTO "{0}"."{1}"("message_id", "publication_name", "payload") VALUES (@MessageId, @PublicationName, @Payload)
-            ON CONFLICT DO NOTHING;
+            ON CONFLICT ("publication_name", "message_id") DO NOTHING;
         """;
 
     private const string Claim =

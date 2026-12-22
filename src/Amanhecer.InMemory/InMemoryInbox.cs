@@ -72,6 +72,7 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
     public ValueTask<InboxStoreResponse> StoreAsync(Message message, ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var inMemoryTransaction = ValidateTransaction(transaction);
 
         var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
@@ -91,6 +92,7 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
     public ValueTask<bool> ExistsAsync(Message message, ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateTransaction(transaction);
 
         var subscription = message.GetRequiredMetadata<ISubscription>(MetadataName.Subscription);
@@ -107,6 +109,7 @@ public class InMemoryInbox(string? keyPrefix = null, int entryLimit = -1, TimePr
     public ValueTask CleanupAsync(DateTimeOffset before, int batchSize, ITransaction transaction,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateTransaction(transaction);
 
         foreach (var keyValuePair in _messages.ToArray())

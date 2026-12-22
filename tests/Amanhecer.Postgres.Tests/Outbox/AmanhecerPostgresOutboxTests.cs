@@ -125,7 +125,7 @@ public class AmanhecerPostgresOutboxTests
 
         await Assert.That(await fixture.ReadColumnAsync("attempts", "tests.message")).IsEqualTo(1);
         await Assert.That(ToDateTimeOffset(await fixture.ReadColumnAsync("visible_timeout", "tests.message")))
-            .IsEqualTo(invisibleUntil);
+            .IsEqualTo(TruncateToMicroseconds(invisibleUntil));
     }
 
     [Test]
@@ -346,5 +346,13 @@ public class AmanhecerPostgresOutboxTests
             _ => throw new InvalidOperationException(
                 $"The outbox column was expected to be a timestamp, but got '{value?.GetType().Name ?? "null"}'.")
         };
+    }
+
+    // A timestamptz keeps microseconds, while .NET ticks are 100 nanoseconds: a clock with
+    // sub-microsecond resolution (Linux) stamps instances Npgsql truncates on write, so
+    // the expected value is truncated to the precision the store keeps.
+    private static DateTimeOffset TruncateToMicroseconds(DateTimeOffset value)
+    {
+        return new DateTimeOffset(value.Ticks - value.Ticks % 10, value.Offset);
     }
 }

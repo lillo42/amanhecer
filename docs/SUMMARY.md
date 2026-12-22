@@ -9,6 +9,8 @@
 * [RabbitMQ](rabbitmq.md)
 * [RabbitMQ Streams](rabbitmq-streams.md)
 * [Kafka](kafka.md)
+* [Inbox](inbox.md)
+* [Outbox](outbox.md)
 * [Executing strategies](executing-strategies.md)
 * [Observability](observability.md)
 * [Resilience](resilience.md)

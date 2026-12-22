@@ -98,6 +98,27 @@ dotnet run --project tests/Amanhecer.ConfluentKafka.Tests -f net10.0
 dotnet run --project tests/Amanhecer.Dekaf.Tests -f net10.0
 ```
 
+## PostgreSQL tests
+
+`tests/Amanhecer.Postgres.Tests` contains configurator unit tests (no database needed) and
+store-backed tests for the inbox and outbox provisioners and stores, which run against a
+real PostgreSQL. In CI they run in a `postgres` job with a `postgres:18` service container;
+locally, start one with the compose file at the repository root (works with both Docker and
+Podman):
+
+```bash
+podman compose -f docker-compose-postgres.yaml up -d
+# or: docker compose -f docker-compose-postgres.yaml up -d
+```
+
+The tests connect to `Host=localhost;Database=amanhecer;Username=postgres;Password=postgres`
+by default; set the `AMANHECER_POSTGRES_CONNECTION_STRING` environment variable to point at
+a different database.
+
+```bash
+dotnet run --project tests/Amanhecer.Postgres.Tests -f net10.0
+```
+
 ## Project layout
 
 - `src/Amanhecer.Abstractions` — interfaces, base classes, attributes and contexts.
@@ -106,6 +127,7 @@ dotnet run --project tests/Amanhecer.Dekaf.Tests -f net10.0
 - `src/Amanhecer.RabbitMq` — RabbitMQ transport for the messaging gateway.
 - `src/Amanhecer.ConfluentKafka` — Kafka transport for the messaging gateway, built on Confluent.Kafka.
 - `src/Amanhecer.Dekaf` — Kafka transport for the messaging gateway, built on Dekaf (pure C#).
+- `src/Amanhecer.Postgres` — PostgreSQL inbox (at-most-once) and outbox (at-least-once) stores, with provisioners.
 - `src/Amanhecer.Compression.LZ4`, `src/Amanhecer.Compression.Snappier`, `src/Amanhecer.Compression.Zstd` — payload compression transformers (LZ4, Snappy, Zstandard).
 - `src/Amanhecer.Extensions.Hosting` — generic-host integration running the message consumers.
 - `src/Amanhecer.OpenTelemetry` — OpenTelemetry instrumentation.

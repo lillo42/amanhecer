@@ -28,7 +28,7 @@ public interface IOutbox
     /// <summary>
     /// Loads the recorded messages that are still waiting to be published, at most
     /// <paramref name="batchSize"/> per call, so a publisher can drain the outbox to
-    /// the transport and only then remove the entries.
+    /// the transport and then mark the entries published.
     /// </summary>
     /// <param name="now">The current application time used to find expired claims.</param>
     /// <param name="invisibleUntil">The instant until the loaded entries become invisible
@@ -49,12 +49,50 @@ public interface IOutbox
     /// <see cref="GetMessagesToBePublishAsync"/> and is left to the retention cleanup.
     /// </summary>
     /// <param name="id">The stable identifier of the claimed outbox entry.</param>
+    /// <param name="claimToken">The token fencing the current claim.</param>
     /// <param name="publishedAt">The application timestamp to record for publication.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     ValueTask MarkAsPublishedAsync(
         Guid id,
+        Guid claimToken,
         DateTimeOffset publishedAt,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Extends the visibility deadline of entries held by the current claim token.
+    /// </summary>
+    /// <param name="ids">The entries being actively published.</param>
+    /// <param name="claimToken">The token returned with their claim.</param>
+    /// <param name="invisibleUntil">The new visibility deadline.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The number of entries successfully renewed.</returns>
+    ValueTask<int> RenewClaimsAsync(
+        IReadOnlyCollection<Guid> ids,
+        Guid claimToken,
+        DateTimeOffset invisibleUntil,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Marks an entry as terminally failed after it exhausts its publish attempts.
+    /// </summary>
+    /// <param name="id">The stable identifier of the claimed outbox entry.</param>
+    /// <param name="claimToken">The token fencing the current claim.</param>
+    /// <param name="error">The terminal publish error.</param>
+    /// <param name="failedAt">The application timestamp of the failure.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    ValueTask MarkAsFailedAsync(
+        Guid id,
+        Guid claimToken,
+        string error,
+        DateTimeOffset failedAt,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets a point-in-time summary of unpublished outbox work.
+    /// </summary>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The current outbox statistics.</returns>
+    ValueTask<OutboxStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Records the message in the outbox within the given transaction.

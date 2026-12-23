@@ -19,6 +19,7 @@
         <ProjectReference Include="..\..\src\Amanhecer.Abstractions\Amanhecer.Abstractions.csproj" />
         <ProjectReference Include="..\..\src\Amanhecer\Amanhecer.csproj" />
         <ProjectReference Include="..\..\src\Amanhecer.InMemory\Amanhecer.InMemory.csproj" />
+        <ProjectReference Include="..\..\src\Amanhecer.Extensions.Hosting\Amanhecer.Extensions.Hosting.csproj" />
         <ProjectReference Include="..\..\src\Amanhecer.Compression.LZ4\Amanhecer.Compression.LZ4.csproj" />
         <ProjectReference Include="..\..\src\Amanhecer.Compression.Snappier\Amanhecer.Compression.Snappier.csproj" />
         <ProjectReference Include="..\..\src\Amanhecer.Compression.Zstd\Amanhecer.Compression.Zstd.csproj" />

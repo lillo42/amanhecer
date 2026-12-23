@@ -10,7 +10,7 @@ A lightweight request dispatcher (mediator) for .NET. Send commands, publish eve
 - **In-memory transport** — bind the messaging gateway to channel-backed in-memory queues via the `Amanhecer.InMemory` package; ideal for tests, local workflows and broker-free deployments.
 - **RabbitMQ transport** — bind the messaging gateway to RabbitMQ exchanges and queues (classic, quorum, dead-letter topologies) via the `Amanhecer.RabbitMq` package.
 - **Kafka transports** — bind the messaging gateway to Kafka topics and consumer groups via the `Amanhecer.ConfluentKafka` (Confluent.Kafka) or `Amanhecer.Dekaf` (Dekaf, pure C#) packages, with batched offset commits and pluggable topic provisioning.
-- **Durable inbox and outbox** — deduplicate consumed messages (at-most-once) and record outgoing messages in the same transaction as their handling (at-least-once) via the `Amanhecer.Postgres` package, with in-memory equivalents in `Amanhecer.InMemory` for tests.
+- **Inbox and outbox** — deduplicate consumed messages (at-most-once) and record outgoing messages in the same transaction as their handling (at-least-once) via the `Amanhecer.Postgres` package, with in-memory equivalents in `Amanhecer.InMemory` for tests.
 - **Compression** — compress message payloads in the transformer pipeline with the `Amanhecer.Compression.LZ4`, `Amanhecer.Compression.Snappier` and `Amanhecer.Compression.Zstd` packages.
 - **Routing keys** — route requests to pipelines by convention (type name) or explicitly with `[RoutingKey]`.
 - **Executing strategies** — run published pipelines sequentially or in parallel.
@@ -129,7 +129,7 @@ services.AddAmanhecer(a => a
 
 - `src/Amanhecer.Abstractions` — interfaces, base classes, attributes and contexts.
 - `src/Amanhecer` — the dispatcher, pipeline, factories, configurators, messaging abstractions and DI extensions.
-- `src/Amanhecer.InMemory` — in-memory transport for the messaging gateway (channel-backed queues).
+- `src/Amanhecer.InMemory` — in-memory transport and transactional inbox/outbox stores.
 - `src/Amanhecer.RabbitMq` — RabbitMQ transport for the messaging gateway.
 - `src/Amanhecer.ConfluentKafka` — Kafka transport for the messaging gateway, built on Confluent.Kafka.
 - `src/Amanhecer.Dekaf` — Kafka transport for the messaging gateway, built on Dekaf (pure C#).

@@ -39,6 +39,17 @@ host process.
 
 `OnError(...)` configures failure settlement (`Ack`, `Nack`, `Defer`, `MoveToDeadLetter`, `MoveToInvalidMessage`). For moves, set `DeadLetterQueueRoutingKey(...)` and/or `InvalidMessageRoutingKey(...)` on the subscription.
 
+## In-memory inbox and outbox
+
+Use `UseInMemoryInbox()` for at-most-once deduplication and `UseOutbox(new InMemoryOutbox(...))`
+for at-least-once publishing within the process. In-memory transactions stage entries before
+commit: publishers cannot claim uncommitted outbox entries, and competing inbox/deposit
+transactions wait for the first transaction's outcome. A rollback lets a waiter proceed;
+a commit reports the duplicate.
+
+The optional entry limit and retention cleanup apply to committed entries. All in-memory state
+is discarded when the process ends.
+
 ## Documentation
 
 Full documentation lives in the [repository docs](https://github.com/lillo42/amanhecer/blob/main/docs/in-memory.md).

@@ -116,6 +116,12 @@ internal sealed class FakeOutbox : IOutbox
     /// <summary>Gets the outbox entry ids marked published so far.</summary>
     public List<Guid> MarkedPublished { get; } = [];
 
+    public List<(Guid Id, string Error)> Failed { get; } = [];
+
+    public OutboxStatistics Statistics { get; set; } = new(0, 0, null);
+
+    public List<(IReadOnlyCollection<Guid> Ids, Guid ClaimToken, DateTimeOffset InvisibleUntil)> Renewals { get; } = [];
+
     /// <summary>Gets the cleanups recorded so far.</summary>
     public List<(DateTimeOffset Before, int BatchSize, ITransaction Transaction)> Cleanups { get; } = [];
 
@@ -148,7 +154,9 @@ internal sealed class FakeOutbox : IOutbox
         return new ValueTask<IEnumerable<OutboxEntry>>(batch.Select(message =>
         {
             var publication = message.GetMetadata<IPublication>(MetadataName.Publication);
-            return new OutboxEntry(Guid.NewGuid(), publication?.Name ?? string.Empty, 1, message);
+            var routingKey = string.IsNullOrEmpty(publication?.RoutingKey) ? "tests" : publication.RoutingKey;
+            return new OutboxEntry(
+                Guid.NewGuid(), publication?.Name ?? string.Empty, routingKey, Guid.NewGuid(), 1, message);
         }));
     }
 
@@ -165,10 +173,30 @@ internal sealed class FakeOutbox : IOutbox
     }
 
     public ValueTask MarkAsPublishedAsync(
-        Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
+        Guid id, Guid claimToken, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
     {
         MarkedPublished.Add(id);
         return new ValueTask();
+    }
+
+    public ValueTask<int> RenewClaimsAsync(
+        IReadOnlyCollection<Guid> ids, Guid claimToken, DateTimeOffset invisibleUntil,
+        CancellationToken cancellationToken = default)
+    {
+        Renewals.Add((ids, claimToken, invisibleUntil));
+        return new ValueTask<int>(ids.Count);
+    }
+
+    public ValueTask MarkAsFailedAsync(
+        Guid id, Guid claimToken, string error, DateTimeOffset failedAt, CancellationToken cancellationToken = default)
+    {
+        Failed.Add((id, error));
+        return new ValueTask();
+    }
+
+    public ValueTask<OutboxStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default)
+    {
+        return new ValueTask<OutboxStatistics>(Statistics);
     }
 
     public ValueTask CleanupAsync(DateTimeOffset before, int batchSize, ITransaction transaction,
@@ -184,6 +212,7 @@ internal sealed class FakeOutbox : IOutbox
 
         return new ValueTask();
     }
+
 }
 
 /// <summary>

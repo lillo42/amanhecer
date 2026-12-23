@@ -103,7 +103,7 @@ public abstract class OutboxTests<TOutbox>
         var entries = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
         var first = entries.Single(entry => entry.PublicationName == "tests.first");
 
-        await Outbox.MarkAsPublishedAsync(first.Id, DateTimeOffset.UtcNow);
+        await Outbox.MarkAsPublishedAsync(first.Id, first.ClaimToken, DateTimeOffset.UtcNow);
 
         var reclaimed = await Outbox.GetMessagesToBePublishAsync(
             DateTimeOffset.UtcNow.AddMinutes(2), DateTimeOffset.UtcNow.AddMinutes(3), 10);
@@ -341,7 +341,7 @@ public abstract class OutboxTests<TOutbox>
         await Fixture.DepositCommittedAsync(message);
         var entry = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
 
-        await Outbox.MarkAsPublishedAsync(entry.Id, DateTimeOffset.UtcNow);
+        await Outbox.MarkAsPublishedAsync(entry.Id, entry.ClaimToken, DateTimeOffset.UtcNow);
         var messages = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
 
         await Assert.That(messages).IsEmpty();
@@ -350,7 +350,7 @@ public abstract class OutboxTests<TOutbox>
     [Test]
     public async Task When_Marking_An_Unknown_Message_As_Published_Should_Not_Throw()
     {
-        await Outbox.MarkAsPublishedAsync(Guid.NewGuid(), DateTimeOffset.UtcNow);
+        await Outbox.MarkAsPublishedAsync(Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow);
 
         var messages = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10);
 
@@ -363,7 +363,7 @@ public abstract class OutboxTests<TOutbox>
         var message = Fixture.CreateMessage();
         await Fixture.DepositCommittedAsync(message);
         var entry = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
-        await Outbox.MarkAsPublishedAsync(entry.Id, DateTimeOffset.UtcNow);
+        await Outbox.MarkAsPublishedAsync(entry.Id, entry.ClaimToken, DateTimeOffset.UtcNow);
 
         var redeposited = await Fixture.DepositCommittedAsync(message);
 
@@ -399,6 +399,7 @@ public abstract class OutboxTests<TOutbox>
 
         await Assert.That(claimed.Id).IsNotEqualTo(Guid.Empty);
         await Assert.That(claimed.PublicationName).IsEqualTo("tests.publication");
+        await Assert.That(claimed.RoutingKey).IsEqualTo("tests.publication");
         await Assert.That(claimed.Attempts).IsEqualTo(1);
         await Assert.That(roundTripped.Id).IsEqualTo(message.Id);
         await Assert.That(roundTripped.Type).IsEqualTo(message.Type);
@@ -451,7 +452,7 @@ public abstract class OutboxTests<TOutbox>
     public async Task When_Marking_As_Published_Is_Cancelled_Should_Throw_OperationCanceledException()
     {
         await Assert.That(async () => await Outbox.MarkAsPublishedAsync(
-                Guid.NewGuid(), DateTimeOffset.UtcNow, new CancellationToken(true)))
+                Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, new CancellationToken(true)))
             .Throws<OperationCanceledException>();
     }
 
@@ -483,7 +484,7 @@ public abstract class OutboxTests<TOutbox>
         foreach (var entry in entries)
         {
             await Outbox.MarkAsPublishedAsync(
-                entry.Id, entry.Message.Id == old.Id ? now.AddDays(-2) : now);
+                entry.Id, entry.ClaimToken, entry.Message.Id == old.Id ? now.AddDays(-2) : now);
         }
 
         var cleanup = await Fixture.BeginTransactionAsync();
@@ -521,7 +522,7 @@ public abstract class OutboxTests<TOutbox>
         var entries = await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 100);
         foreach (var entry in entries)
         {
-            await Outbox.MarkAsPublishedAsync(entry.Id, DateTimeOffset.UtcNow);
+            await Outbox.MarkAsPublishedAsync(entry.Id, entry.ClaimToken, DateTimeOffset.UtcNow);
         }
 
         var cleanup = await Fixture.BeginTransactionAsync();
@@ -529,6 +530,71 @@ public abstract class OutboxTests<TOutbox>
         await Fixture.CommitAsync(cleanup);
 
         await Assert.That(await Fixture.CountEntriesAsync()).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task When_Renewing_A_Claim_Should_Extend_Its_Visibility()
+    {
+        await Fixture.DepositCommittedAsync(Fixture.CreateMessage());
+        var entry = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
+        var renewedUntil = DateTimeOffset.UtcNow.AddMinutes(5);
+
+        var renewed = await Outbox.RenewClaimsAsync([entry.Id], entry.ClaimToken, renewedUntil);
+
+        await Assert.That(renewed).IsEqualTo(1);
+        var reclaimed = await Outbox.GetMessagesToBePublishAsync(
+            DateTimeOffset.UtcNow.AddMinutes(2), DateTimeOffset.UtcNow.AddMinutes(3), 10);
+        await Assert.That(reclaimed).IsEmpty();
+    }
+
+    [Test]
+    public async Task When_A_Stale_Token_Completes_An_Entry_Should_Not_Complete_The_New_Claim()
+    {
+        await Fixture.DepositCommittedAsync(Fixture.CreateMessage());
+        var first = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(-1), 10)).Single();
+        var second = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(5), 10)).Single();
+
+        await Outbox.MarkAsPublishedAsync(first.Id, first.ClaimToken, DateTimeOffset.UtcNow);
+
+        var statistics = await Outbox.GetStatisticsAsync();
+        await Assert.That(second.ClaimToken).IsNotEqualTo(first.ClaimToken);
+        await Assert.That(statistics.PendingCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task When_An_Entry_Is_Marked_As_Failed_Should_Not_Be_Claimable()
+    {
+        var message = Fixture.CreateMessage();
+        await Fixture.DepositCommittedAsync(message);
+        var entry = (await ClaimAsync(DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
+
+        await Outbox.MarkAsFailedAsync(entry.Id, entry.ClaimToken, "Publish failed.", DateTimeOffset.UtcNow);
+
+        var reclaimed = await Outbox.GetMessagesToBePublishAsync(
+            DateTimeOffset.UtcNow.AddMinutes(2), DateTimeOffset.UtcNow.AddMinutes(3), 10);
+        var statistics = await Outbox.GetStatisticsAsync();
+        await Assert.That(reclaimed).IsEmpty();
+        await Assert.That(statistics.PendingCount).IsEqualTo(0);
+        await Assert.That(statistics.TerminallyFailedCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task When_Getting_Statistics_Should_Count_Pending_Entries_And_Report_The_Oldest()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var oldest = Fixture.CreateMessage();
+        await Fixture.DepositAtAsync(oldest, now.AddDays(-2));
+        await Fixture.DepositAtAsync(Fixture.CreateMessage(), now.AddDays(-1));
+
+        var statistics = await Outbox.GetStatisticsAsync();
+
+        await Assert.That(statistics.PendingCount).IsEqualTo(2);
+        await Assert.That(statistics.TerminallyFailedCount).IsEqualTo(0);
+        await Assert.That(statistics.OldestPendingAt).IsNotNull();
+        await Assert.That(statistics.OldestPendingAt.Value)
+            .IsGreaterThanOrEqualTo(now.AddDays(-2).AddSeconds(-1));
+        await Assert.That(statistics.OldestPendingAt.Value)
+            .IsLessThanOrEqualTo(now.AddDays(-2).AddSeconds(1));
     }
 
     private ValueTask<IEnumerable<OutboxEntry>> ClaimAsync(

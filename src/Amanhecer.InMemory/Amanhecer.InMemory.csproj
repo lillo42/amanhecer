@@ -3,7 +3,7 @@
     <PropertyGroup>
         <TargetFrameworks>$(AmanhecerTargetFrameworks)</TargetFrameworks>
         <IsPackable>true</IsPackable>
-        <Description>In-memory transport for Amanhecer: publish messages to channel-backed queues and consume them through the messaging gateway, with CloudEvents mapping and pluggable queue provisioning.</Description>
+        <Description>In-memory transport and stores for Amanhecer: channel-backed queues and transactional inbox/outbox storage.</Description>
         <PackageTags>mediator;cqrs;messaging;dispatcher;inmemory;channels;queue;cloudevents;middleware;pipeline</PackageTags>
     </PropertyGroup>
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
@@ -61,6 +62,7 @@ public class InMemoryOutboxTests : OutboxTests<InMemoryOutbox>
             await outbox.DepositAsync(message, transaction);
         }
 
+        await transaction.CommitAsync();
         await Assert.That(outbox.EntryCount).IsEqualTo(4);
 
         var secondTransaction = await BeginTransactionAsync(outbox);
@@ -81,6 +83,7 @@ public class InMemoryOutboxTests : OutboxTests<InMemoryOutbox>
             await outbox.DepositAsync(CreateMessage(), transaction);
         }
 
+        await transaction.CommitAsync();
         await Assert.That(outbox.EntryCount).IsEqualTo(20);
     }
 
@@ -91,31 +94,75 @@ public class InMemoryOutboxTests : OutboxTests<InMemoryOutbox>
     }
 
     [Test]
-    public async Task When_A_Compacted_Entry_Is_Rolled_Back_Should_Not_Throw()
+    public async Task When_A_Staged_Entry_Is_Rolled_Back_Should_Preserve_Committed_Entries()
     {
-        var clock = new MutableTimeProvider();
-        var outbox = new InMemoryOutbox(entryLimit: 1, timeProvider: clock);
-        var transaction = await BeginTransactionAsync(outbox);
-
-        clock.Now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var outbox = new InMemoryOutbox(entryLimit: 1);
         var first = CreateMessage();
-        await outbox.DepositAsync(first, transaction);
-
-        clock.Now = new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero);
         var second = CreateMessage();
-        await outbox.DepositAsync(second, transaction);
+        var firstTransaction = await BeginTransactionAsync(outbox);
+        await outbox.DepositAsync(first, firstTransaction);
+        await firstTransaction.CommitAsync();
+        var secondTransaction = await BeginTransactionAsync(outbox);
+        await outbox.DepositAsync(second, secondTransaction);
+
+        await secondTransaction.RollbackAsync();
 
         await Assert.That(outbox.EntryCount).IsEqualTo(1);
+        var thirdTransaction = await BeginTransactionAsync(outbox);
+        await Assert.That(await outbox.DepositAsync(second, thirdTransaction).AsTask())
+            .IsEqualTo(OutboxStoreResponse.Inserted);
+    }
 
-        await transaction.RollbackAsync();
+    [Test]
+    public async Task When_An_Entry_Is_Uncommitted_Should_Not_Be_Claimable()
+    {
+        var outbox = new InMemoryOutbox();
+        var transaction = await BeginTransactionAsync(outbox);
+        await outbox.DepositAsync(CreateMessage("tests.orders"), transaction);
 
+        var beforeCommit = await outbox.GetMessagesToBePublishAsync(
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), 10);
+
+        await Assert.That(beforeCommit).IsEmpty();
         await Assert.That(outbox.EntryCount).IsEqualTo(0);
+        await transaction.CommitAsync();
+        var afterCommit = await outbox.GetMessagesToBePublishAsync(
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), 10);
+        await Assert.That(afterCommit.Single().RoutingKey).IsEqualTo("tests.orders");
+    }
 
-        var secondTransaction = await BeginTransactionAsync(outbox);
-        await Assert.That(await outbox.DepositAsync(first, secondTransaction).AsTask())
-            .IsEqualTo(OutboxStoreResponse.Inserted);
-        await Assert.That(await outbox.DepositAsync(second, secondTransaction).AsTask())
-            .IsEqualTo(OutboxStoreResponse.Inserted);
+    [Test]
+    public async Task When_A_Competing_Deposit_Waits_For_Commit_Should_Report_A_Duplicate()
+    {
+        var outbox = new InMemoryOutbox();
+        var message = CreateMessage("tests.orders");
+        var first = await BeginTransactionAsync(outbox);
+        await outbox.DepositAsync(message, first);
+        var second = await BeginTransactionAsync(outbox);
+        var waiting = outbox.DepositAsync(message, second).AsTask();
+
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        await first.CommitAsync();
+        await Assert.That(await waiting).IsEqualTo(OutboxStoreResponse.AlreadyInserted);
+        await Assert.That(outbox.EntryCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task When_A_Competing_Deposit_Waits_For_Rollback_Should_Acquire_The_Key()
+    {
+        var outbox = new InMemoryOutbox();
+        var message = CreateMessage("tests.orders");
+        var first = await BeginTransactionAsync(outbox);
+        await outbox.DepositAsync(message, first);
+        var second = await BeginTransactionAsync(outbox);
+        var waiting = outbox.DepositAsync(message, second).AsTask();
+
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        await first.RollbackAsync();
+        await Assert.That(await waiting).IsEqualTo(OutboxStoreResponse.Inserted);
+        await Assert.That(outbox.EntryCount).IsEqualTo(0);
+        await second.CommitAsync();
+        await Assert.That(outbox.EntryCount).IsEqualTo(1);
     }
 
     private static async Task<InMemoryTransaction> BeginTransactionAsync(InMemoryOutbox outbox)

@@ -45,7 +45,7 @@ public class AmanhecerPostgresProvisionerTests
 
             await Assert.That(claimed.Select(entry => entry.Message.Id)).Contains("tests.message");
 
-            await outbox.MarkAsPublishedAsync(claimed.Single().Id, DateTimeOffset.UtcNow);
+            await outbox.MarkAsPublishedAsync(claimed.Single().Id, claimed.Single().ClaimToken, DateTimeOffset.UtcNow);
         }
         finally
         {

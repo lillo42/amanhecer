@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions.Messaging.Transactions;
@@ -7,12 +8,9 @@ using Amanhecer.Abstractions.Messaging.Transactions;
 namespace Amanhecer.InMemory;
 
 /// <summary>
-/// A transaction that groups the inbox and outbox entries inserted while it is open with the
-/// message flow they belong to. Commit is a no-op, as entries are already visible in memory,
-/// while rollback removes the entries inserted under the transaction, so a failed handler
-/// does not leave a message permanently marked as processed and the message can be
-/// redelivered — matching the behaviour of the relational inboxes and outboxes, where the
-/// insert rolls back with the transaction.
+/// A transaction that stages inbox and outbox entries until commit. Commit makes the staged
+/// entries visible atomically with respect to each store; rollback releases their reservations
+/// without exposing them as processed or publishable.
 /// </summary>
 public class InMemoryTransaction : ITransaction, IAsyncDisposable, IDisposable
 {
@@ -25,10 +23,8 @@ public class InMemoryTransaction : ITransaction, IAsyncDisposable, IDisposable
     /// <summary>
     /// Initializes a new instance of the <see cref="InMemoryTransaction"/> class.
     /// </summary>
-    /// <param name="inbox">The inbox the transaction tracks inserts for; <c>null</c> when
-    /// the transaction belongs to an outbox only.</param>
-    /// <param name="outbox">The outbox the transaction tracks inserts for; <c>null</c> when
-    /// the transaction belongs to an inbox only.</param>
+    /// <param name="inbox">The inbox whose staged inserts are tracked.</param>
+    /// <param name="outbox">The outbox whose staged inserts are tracked.</param>
     internal InMemoryTransaction(InMemoryInbox? inbox, InMemoryOutbox? outbox)
     {
         _inbox = inbox;
@@ -36,57 +32,46 @@ public class InMemoryTransaction : ITransaction, IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Records that an inbox or outbox entry was inserted under this transaction, so a
-    /// later rollback removes it.
+    /// Records a reservation owned by this transaction so it commits or rolls back exactly once.
     /// </summary>
-    /// <param name="key">The key of the inserted entry.</param>
     internal void TrackInsert(string key)
     {
         _insertedKeys.TryAdd(key, 0);
     }
 
     /// <summary>
-    /// Marks the transaction committed; the entries inserted under it stay in their store.
+    /// Publishes all staged entries and releases their reservations.
     /// </summary>
-    /// <param name="cancellationToken">A token to cancel the operation.</param>
-    /// <returns>A completed <see cref="ValueTask"/>.</returns>
     public ValueTask CommitAsync(CancellationToken cancellationToken = default)
     {
         _completed = true;
+
+        var keys = _insertedKeys.Keys.ToArray();
+        _inbox?.CommitInserts(keys);
+        _outbox?.CommitInserts(keys);
+
         _insertedKeys.Clear();
         return new ValueTask();
     }
 
     /// <summary>
-    /// Removes the entries inserted under the transaction, releasing the dedup claim of
-    /// messages whose handling or publishing failed.
+    /// Discards all staged entries and wakes competing transactions waiting for their keys.
     /// </summary>
-    /// <param name="cancellationToken">A token to cancel the operation.</param>
-    /// <returns>A completed <see cref="ValueTask"/>.</returns>
     public ValueTask RollbackAsync(CancellationToken cancellationToken = default)
     {
         _completed = true;
 
-        foreach (var key in _insertedKeys.Keys)
-        {
-            // The entry may already be gone: a concurrent rollback of the same key, or the
-            // retention cleanup, may have removed it first. Either way there is nothing to
-            // release. Only the owner the key names — the entry keys are namespaced — has
-            // an entry to remove, so both owners are asked.
-            _inbox?.TryRemoveEntry(key);
-            _outbox?.TryRemoveEntry(key);
-        }
+        var keys = _insertedKeys.Keys.ToArray();
+        _inbox?.RollbackInserts(keys);
+        _outbox?.RollbackInserts(keys);
 
         _insertedKeys.Clear();
         return new ValueTask();
     }
 
     /// <summary>
-    /// Rolls the transaction back when it was neither committed nor rolled back, matching
-    /// the disposal semantics of a database transaction: an owned transaction that leaves
-    /// the pipeline uncommitted releases its entries.
+    /// Rolls the transaction back when it was neither committed nor rolled back.
     /// </summary>
-    /// <returns>A <see cref="ValueTask"/> that completes when disposal has run.</returns>
     public ValueTask DisposeAsync()
     {
         if (_completed)
@@ -98,17 +83,29 @@ public class InMemoryTransaction : ITransaction, IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Synchronously rolls the transaction back when it was neither committed nor rolled
-    /// back. The rollback only touches in-memory collections, so it always completes
-    /// synchronously.
+    /// Synchronously rolls back an incomplete in-memory transaction.
     /// </summary>
     public void Dispose()
     {
         var dispose = DisposeAsync();
 
-        if (!dispose.IsCompletedSuccessfully)
+        if (!dispose.IsCompleted)
         {
             dispose.GetAwaiter().GetResult();
         }
+    }
+
+    internal static async Task WaitAsync(Task task, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var cancellation = Task.Delay(Timeout.Infinite, cancellationToken);
+        var completed = await Task.WhenAny(task, cancellation).ConfigureAwait(false);
+
+        if (completed == cancellation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        await task.ConfigureAwait(false);
     }
 }

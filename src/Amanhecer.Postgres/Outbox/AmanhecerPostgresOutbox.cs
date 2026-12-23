@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -33,14 +35,14 @@ namespace Amanhecer.Postgres.Outbox;
 /// <remarks>
 /// The outbox table must exist in the configured schema (or be created by an
 /// <see cref="AmanhecerPostgresOutboxProvisioner"/>). It must define the
-/// primary key <c>id</c>, a unique index on pending <c>(publication_name, message_id)</c>
+/// primary key <c>id</c>, a unique index on <c>(publication_name, message_id)</c>
 /// entries, and application-supplied timestamps for deposit, claim expiry and publication.
 /// Published entries remain in the table until retention cleanup removes them by
-/// <c>published_at</c>. Pending entries are never removed by retention cleanup.
+/// <c>published_at</c>. Pending and terminally failed entries are not removed by that cleanup.
 ///
-/// The publication stamp itself remains process-local, but each claimed entry carries its
-/// publication name and stable entry id, allowing the publisher to route confirmations to
-/// the correct stored entry.
+/// The publication object remains process-local. Each entry retains its publication name,
+/// routing key, stable id and claim token, so the publisher can resolve the current producer
+/// and route confirmations to the correct claim.
 /// </remarks>
 public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration configuration)
     : AmanhecerRdsOutbox(configuration), IProvisionableStore
@@ -109,6 +111,7 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Id", Value = Uuid.NewGuid() });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@MessageId", Value = message.Id });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@PublicationName", Value = publication.Name });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@RoutingKey", Value = publication.RoutingKey });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@InsertedAt", Value = DateTimeOffset.UtcNow });
         command.Parameters.Add(new NpgsqlParameter
         {
@@ -121,11 +124,12 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         return command;
     }
 
-    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateClaimCommand(IRdsTransaction,System.DateTimeOffset,System.DateTimeOffset,int)"/>
+    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateClaimCommand"/>
     protected override DbCommand CreateClaimCommand(IRdsTransaction transaction,
-        DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize)
+        Guid claimToken, DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize)
     {
         var command = CreateNpgsqlCommand(transaction);
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@ClaimToken", Value = claimToken });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Now", Value = now });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@InvisibleUntil", Value = invisibleUntil });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@BatchSize", Value = batchSize });
@@ -134,15 +138,51 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
         return command;
     }
 
-    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateMarkPublishedCommand(IRdsTransaction,System.Guid,System.DateTimeOffset)"/>
+    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateMarkPublishedCommand"/>
     protected override DbCommand CreateMarkPublishedCommand(
-        IRdsTransaction transaction, Guid id, DateTimeOffset publishedAt)
+        IRdsTransaction transaction, Guid id, Guid claimToken, DateTimeOffset publishedAt)
     {
         var command = CreateNpgsqlCommand(transaction);
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Id", Value = id });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@ClaimToken", Value = claimToken });
         command.Parameters.Add(new NpgsqlParameter { ParameterName = "@PublishedAt", Value = publishedAt });
         command.CommandText = string.Format(MarkPublished, GetSchema(), GetTable());
 
+        return command;
+    }
+
+    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateRenewClaimsCommand"/>
+    protected override DbCommand CreateRenewClaimsCommand(
+        IRdsTransaction transaction, IReadOnlyCollection<Guid> ids,
+        Guid claimToken, DateTimeOffset invisibleUntil)
+    {
+        var command = CreateNpgsqlCommand(transaction);
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Ids", Value = ids.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@ClaimToken", Value = claimToken });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@InvisibleUntil", Value = invisibleUntil });
+        command.CommandText = string.Format(RenewClaims, GetSchema(), GetTable());
+        return command;
+    }
+
+    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateMarkFailedCommand"/>
+    protected override DbCommand CreateMarkFailedCommand(
+        IRdsTransaction transaction, Guid id, Guid claimToken, string error, DateTimeOffset failedAt)
+    {
+        var command = CreateNpgsqlCommand(transaction);
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Id", Value = id });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@ClaimToken", Value = claimToken });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@Error", Value = error });
+        command.Parameters.Add(new NpgsqlParameter { ParameterName = "@FailedAt", Value = failedAt });
+        command.CommandText = string.Format(MarkFailed, GetSchema(), GetTable());
+
+        return command;
+    }
+
+    /// <inheritdoc cref="AmanhecerRdsOutbox.CreateStatisticsCommand"/>
+    protected override DbCommand CreateStatisticsCommand(IRdsTransaction transaction)
+    {
+        var command = CreateNpgsqlCommand(transaction);
+        command.CommandText = string.Format(Statistics, GetSchema(), GetTable());
         return command;
     }
 
@@ -197,30 +237,58 @@ public class AmanhecerPostgresOutbox(AmanhecerPostgresOutboxConfiguration config
 
     private const string Deposit =
         """
-        INSERT INTO "{0}"."{1}"("id", "message_id", "publication_name", "inserted_at", "payload")
-            VALUES (@Id, @MessageId, @PublicationName, @InsertedAt, @Payload)
+        INSERT INTO "{0}"."{1}"("id", "message_id", "publication_name", "routing_key", "inserted_at", "payload")
+            VALUES (@Id, @MessageId, @PublicationName, @RoutingKey, @InsertedAt, @Payload)
             ON CONFLICT ("publication_name", "message_id") DO NOTHING;
         """;
 
     private const string Claim =
         """
-        UPDATE "{0}"."{1}" SET "visible_timeout" = @InvisibleUntil, "attempts" = "attempts" + 1
+        UPDATE "{0}"."{1}" SET "visible_timeout" = @InvisibleUntil, "claim_token" = @ClaimToken,
+            "attempts" = "attempts" + 1
             WHERE ctid IN (
                 SELECT ctid FROM "{0}"."{1}"
-                    WHERE "published_at" IS NULL
+                    WHERE "published_at" IS NULL AND "failed_at" IS NULL
                         AND ("visible_timeout" IS NULL OR "visible_timeout" <= @Now)
                     ORDER BY "inserted_at"
                     LIMIT @BatchSize
                     FOR UPDATE SKIP LOCKED
             )
-            RETURNING "id", "publication_name", "attempts", "payload";
+            RETURNING "id", "publication_name", "attempts", "payload", "routing_key", "claim_token";
         """;
 
     private const string MarkPublished =
         """
         UPDATE "{0}"."{1}"
-            SET "published_at" = @PublishedAt, "visible_timeout" = NULL
-            WHERE "id" = @Id AND "published_at" IS NULL;
+            SET "published_at" = @PublishedAt, "visible_timeout" = NULL, "claim_token" = NULL
+            WHERE "id" = @Id AND "claim_token" = @ClaimToken AND "published_at" IS NULL;
+        """;
+
+    private const string RenewClaims =
+        """
+        UPDATE "{0}"."{1}"
+            SET "visible_timeout" = @InvisibleUntil
+            WHERE "id" = ANY(@Ids) AND "claim_token" = @ClaimToken
+                AND "published_at" IS NULL AND "failed_at" IS NULL;
+        """;
+
+    private const string MarkFailed =
+        """
+        UPDATE "{0}"."{1}"
+            SET "failed_at" = @FailedAt, "last_error" = @Error,
+                "visible_timeout" = NULL, "claim_token" = NULL
+            WHERE "id" = @Id AND "claim_token" = @ClaimToken
+                AND "published_at" IS NULL AND "failed_at" IS NULL;
+        """;
+
+    private const string Statistics =
+        """
+        SELECT
+            COUNT(*) FILTER (WHERE "failed_at" IS NULL),
+            COUNT(*) FILTER (WHERE "failed_at" IS NOT NULL),
+            MIN("inserted_at") FILTER (WHERE "failed_at" IS NULL)
+        FROM "{0}"."{1}"
+        WHERE "published_at" IS NULL;
         """;
 
     private const string Cleanup =

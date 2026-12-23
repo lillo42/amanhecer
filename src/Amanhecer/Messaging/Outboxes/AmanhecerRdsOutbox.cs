@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
-using System.Net.Mime;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,7 +27,7 @@ namespace Amanhecer.Messaging.Outboxes;
 /// lifecycle, the response mapping and the round-trip of a message through its persisted
 /// <see cref="StoreMessage"/> shape — over any ADO.NET provider. The subclasses provide
 /// the commands, and thereby the dialect: a claim command returns the entry id, publication
-/// name, attempt count and serialized message payload, oldest entry first.
+/// name, routing key, claim token, attempt count and serialized message payload, oldest entry first.
 /// </remarks>
 public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configuration) : IOutbox
 {
@@ -108,6 +107,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
         DateTimeOffset now, DateTimeOffset invisibleUntil,
         int batchSize, CancellationToken cancellationToken = default)
     {
+        var claimToken = Uuid.NewGuid();
         var transaction = await TransactionManager.BeginAsync(cancellationToken);
 
         try
@@ -124,9 +124,9 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
             var entries = new List<OutboxEntry>();
 
 #if NETFRAMEWORK || NETSTANDARD
-            using (var command = CreateClaimCommand(rdsTransaction, now, invisibleUntil, batchSize))
+            using (var command = CreateClaimCommand(rdsTransaction, claimToken, now, invisibleUntil, batchSize))
 #else
-            await using (var command = CreateClaimCommand(rdsTransaction, now, invisibleUntil, batchSize))
+            await using (var command = CreateClaimCommand(rdsTransaction, claimToken, now, invisibleUntil, batchSize))
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
@@ -141,8 +141,10 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
                     entries.Add(new OutboxEntry(
                         reader.GetGuid(0),
                         reader.GetString(1),
+                        reader.GetString(4),
+                        reader.GetGuid(5),
                         reader.GetInt32(2),
-                        ToMessage(DeserializeStoreMessage(reader))));
+                        StoreMessageConverter.ToMessage(DeserializeStoreMessage(reader))));
                 }
             }
 
@@ -167,7 +169,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
     /// Marking an already-published or missing entry affects no rows and succeeds.
     /// </remarks>
     public async ValueTask MarkAsPublishedAsync(
-        Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
+        Guid id, Guid claimToken, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
     {
         var transaction = await TransactionManager.BeginAsync(cancellationToken);
 
@@ -183,9 +185,9 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
             }
 
 #if NETFRAMEWORK || NETSTANDARD
-            using (var command = CreateMarkPublishedCommand(rdsTransaction, id, publishedAt))
+            using (var command = CreateMarkPublishedCommand(rdsTransaction, id, claimToken, publishedAt))
 #else
-            await using (var command = CreateMarkPublishedCommand(rdsTransaction, id, publishedAt))
+            await using (var command = CreateMarkPublishedCommand(rdsTransaction, id, claimToken, publishedAt))
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
@@ -193,6 +195,147 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
             }
 
             await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        finally
+        {
+            await DisposeAsync(transaction);
+        }
+    }
+
+    /// <inheritdoc cref="IOutbox.RenewClaimsAsync"/>
+    public async ValueTask<int> RenewClaimsAsync(
+        IReadOnlyCollection<Guid> ids, Guid claimToken, DateTimeOffset invisibleUntil,
+        CancellationToken cancellationToken = default)
+    {
+        if (ids.Count == 0)
+        {
+            return 0;
+        }
+
+        var transaction = await TransactionManager.BeginAsync(cancellationToken);
+        try
+        {
+            if (transaction is not IRdsTransaction rdsTransaction)
+            {
+                throw new ArgumentException(
+                    $"The transaction must be an '{nameof(IRdsTransaction)}', but got " +
+                    $"'{transaction.GetType().Name}'. Ensure the outbox is used with a transaction " +
+                    "manager that begins database transactions.",
+                    nameof(transaction));
+            }
+
+            int renewed;
+#if NETFRAMEWORK || NETSTANDARD
+            using (var command = CreateRenewClaimsCommand(rdsTransaction, ids, claimToken, invisibleUntil))
+#else
+            await using (var command = CreateRenewClaimsCommand(rdsTransaction, ids, claimToken, invisibleUntil))
+#endif
+            {
+                command.CommandTimeout = Configuration.CommandTimeout;
+                renewed = await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return renewed;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        finally
+        {
+            await DisposeAsync(transaction);
+        }
+    }
+
+    /// <inheritdoc cref="IOutbox.MarkAsFailedAsync"/>
+    public async ValueTask MarkAsFailedAsync(
+        Guid id, Guid claimToken, string error, DateTimeOffset failedAt, CancellationToken cancellationToken = default)
+    {
+        var transaction = await TransactionManager.BeginAsync(cancellationToken);
+
+        try
+        {
+            if (transaction is not IRdsTransaction rdsTransaction)
+            {
+                throw new ArgumentException(
+                    $"The transaction must be an '{nameof(IRdsTransaction)}', but got " +
+                    $"'{transaction.GetType().Name}'. Ensure the outbox is used with a transaction " +
+                    "manager that begins database transactions.",
+                    nameof(transaction));
+            }
+
+#if NETFRAMEWORK || NETSTANDARD
+            using (var command = CreateMarkFailedCommand(rdsTransaction, id, claimToken, error, failedAt))
+#else
+            await using (var command = CreateMarkFailedCommand(rdsTransaction, id, claimToken, error, failedAt))
+#endif
+            {
+                command.CommandTimeout = Configuration.CommandTimeout;
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        finally
+        {
+            await DisposeAsync(transaction);
+        }
+    }
+
+    /// <inheritdoc cref="IOutbox.GetStatisticsAsync"/>
+    public async ValueTask<OutboxStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default)
+    {
+        var transaction = await TransactionManager.BeginAsync(cancellationToken);
+
+        try
+        {
+            if (transaction is not IRdsTransaction rdsTransaction)
+            {
+                throw new ArgumentException(
+                    $"The transaction must be an '{nameof(IRdsTransaction)}', but got " +
+                    $"'{transaction.GetType().Name}'. Ensure the outbox is used with a transaction " +
+                    "manager that begins database transactions.",
+                    nameof(transaction));
+            }
+
+            OutboxStatistics statistics;
+#if NETFRAMEWORK || NETSTANDARD
+            using (var command = CreateStatisticsCommand(rdsTransaction))
+#else
+            await using (var command = CreateStatisticsCommand(rdsTransaction))
+#endif
+            {
+                command.CommandTimeout = Configuration.CommandTimeout;
+#if NETFRAMEWORK || NETSTANDARD
+                using var reader = await command.ExecuteReaderAsync(cancellationToken);
+#else
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+#endif
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    throw new InvalidOperationException("The outbox statistics query returned no row.");
+                }
+
+                statistics = new OutboxStatistics(
+                    reader.GetInt64(0),
+                    reader.GetInt64(1),
+                    reader.IsDBNull(2) ? null : reader.GetFieldValue<DateTimeOffset>(2));
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return statistics;
         }
         catch
         {
@@ -252,23 +395,44 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
     /// the entry id, publication name, attempt count and serialized payload, oldest entry first.
     /// </summary>
     /// <param name="transaction">The transaction the claim runs under.</param>
+    /// <param name="claimToken">The token fencing the claimed entries.</param>
     /// <param name="now">The current application time used to find expired claims.</param>
     /// <param name="invisibleUntil">The instant the claimed entries stay invisible to
     /// other publishers until.</param>
     /// <param name="batchSize">The maximum number of entries to claim in this command.</param>
     /// <returns>The command that claims and returns the outbox entries.</returns>
     protected abstract DbCommand CreateClaimCommand(
-        IRdsTransaction transaction, DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize);
+        IRdsTransaction transaction, Guid claimToken,
+        DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize);
 
     /// <summary>
     /// Creates the command that stamps an outbox entry as published, bound to the given transaction.
     /// </summary>
     /// <param name="transaction">The transaction the update runs under.</param>
     /// <param name="id">The stable identifier of the outbox entry.</param>
+    /// <param name="claimToken">The token fencing the current claim.</param>
     /// <param name="publishedAt">The application timestamp to record.</param>
     /// <returns>The command that marks the outbox entry published.</returns>
     protected abstract DbCommand CreateMarkPublishedCommand(
-        IRdsTransaction transaction, Guid id, DateTimeOffset publishedAt);
+        IRdsTransaction transaction, Guid id, Guid claimToken, DateTimeOffset publishedAt);
+
+    /// <summary>
+    /// Creates the command that renews entries owned by the current claim token.
+    /// </summary>
+    protected abstract DbCommand CreateRenewClaimsCommand(
+        IRdsTransaction transaction, IReadOnlyCollection<Guid> ids,
+        Guid claimToken, DateTimeOffset invisibleUntil);
+
+    /// <summary>
+    /// Creates the command that marks an entry as terminally failed.
+    /// </summary>
+    protected abstract DbCommand CreateMarkFailedCommand(
+        IRdsTransaction transaction, Guid id, Guid claimToken, string error, DateTimeOffset failedAt);
+
+    /// <summary>
+    /// Creates the command returning pending count, terminal failure count and oldest pending timestamp.
+    /// </summary>
+    protected abstract DbCommand CreateStatisticsCommand(IRdsTransaction transaction);
 
     /// <summary>
     /// Creates the command that deletes outbox entries published before
@@ -299,39 +463,6 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
             ?? throw new InvalidOperationException(
                 "The outbox entry payload deserialized to null, which the message shape does " +
                 "not allow; the entry is likely corrupted or was written by an incompatible version.");
-    }
-
-    // Rebuilds the message from its persisted shape. The message metadata — notably the
-    // publication stamp set on deposit — is process-local and is not restored.
-    private static Message ToMessage(StoreMessage store)
-    {
-        var headers = new Dictionary<string, object?>(store.Headers.Count);
-        foreach (var header in store.Headers)
-        {
-            headers[header.Key] = header.Value;
-        }
-
-        return new Message
-        {
-            Baggage = store.Baggage is { Length: > 0 } baggage ? Baggage.FromString(baggage) : null,
-            ContentEncoding = store.ContentEncoding,
-            ContentType = new ContentType(store.ContentType),
-            CorrelationId = store.CorrelationId,
-            DataRef = store.DataRef,
-            DataSchema = store.DataSchema,
-            Headers = headers,
-            Id = store.Id,
-            Payload = store.Payload,
-            PartitionKey = store.PartitionKey,
-            ReplyTo = store.ReplyTo,
-            Source = store.Source,
-            SpecVersion = store.SpecVersion,
-            Subject = store.Subject,
-            Time = store.Time,
-            TraceParent = store.TraceParent,
-            TraceState = store.TraceState is { Length: > 0 } traceState ? TraceState.FromString(traceState) : null,
-            Type = store.Type
-        };
     }
 
     private static async ValueTask DisposeAsync(ITransaction transaction)

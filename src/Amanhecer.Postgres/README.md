@@ -66,12 +66,11 @@ unique constraint `(subscription_name, message_id)` and the outbox unique index 
 `(subscription_name, message_id)`, index on `at` for the cleanup batches.
 
 **Outbox** (`amanhecer_outbox` by default): `id` uuid primary key, `message_id`,
-`publication_name`, `inserted_at`, `visible_timeout` and `published_at` timestamptz,
-`attempts` int, `payload` jsonb. A unique index deduplicates
-`(publication_name, message_id)` entries until cleanup. Other indexes cover pending claims and published
-retention cleanup. All timestamps come from the application. Claims run as a single
-`UPDATE ... FOR UPDATE SKIP LOCKED`, so concurrent publishers use disjoint claims while the
-visibility timeout is active.
+`publication_name`, `routing_key`, claim visibility/token fields, publication and terminal
+failure timestamps, `last_error`, `attempts`, and `payload` jsonb. A unique index deduplicates
+`(publication_name, message_id)` entries until cleanup. Other indexes cover new and expired
+pending claims plus published retention cleanup. Claims run as a single
+`UPDATE ... FOR UPDATE SKIP LOCKED`, and claim tokens fence renewal and completion.
 
 ## Behaviour
 
@@ -82,7 +81,8 @@ visibility timeout is active.
   transaction commits; claims lapse after the `VisibilityTimeout`, so a crashed publisher's
   messages are produced again (at-least-once: duplicates are possible). Publishing stamps
   `published_at`; retention cleanup later removes entries older than the configured window,
-  while pending entries remain stored.
+  while pending and terminally failed entries remain stored. Publish timeouts, attempt limits
+  and claim heartbeats are configurable through `OutboxConfiguration`.
 
 For the full semantics, the configuration reference and the caveats, see
 [inbox](https://github.com/lillo42/amanhecer/blob/main/docs/inbox.md) and

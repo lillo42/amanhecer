@@ -35,6 +35,8 @@ public class AmanhecerPostgresOutboxTests : OutboxTests<AmanhecerPostgresOutbox>
         await Assert.That(await fixture.CountRowsAsync()).IsEqualTo(1);
         await Assert.That(await fixture.ReadColumnAsync("publication_name", "tests.message"))
             .IsEqualTo("tests.publication");
+        await Assert.That(await fixture.ReadColumnAsync("routing_key", "tests.message"))
+            .IsEqualTo("routing.tests.publication");
     }
 
     [Test]
@@ -120,7 +122,7 @@ public class AmanhecerPostgresOutboxTests : OutboxTests<AmanhecerPostgresOutbox>
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), 10)).Single();
         var publishedAt = DateTimeOffset.UtcNow;
 
-        await fixture.Outbox.MarkAsPublishedAsync(entry.Id, publishedAt);
+        await fixture.Outbox.MarkAsPublishedAsync(entry.Id, entry.ClaimToken, publishedAt);
 
         await Assert.That(ToDateTimeOffset(await fixture.ReadColumnAsync("published_at", "tests.message")))
             .IsEqualTo(TruncateToMicroseconds(publishedAt));

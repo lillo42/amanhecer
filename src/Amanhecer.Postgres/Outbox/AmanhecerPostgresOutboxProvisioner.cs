@@ -105,9 +105,13 @@ public partial class AmanhecerPostgresOutboxProvisioner(AmanhecerRdsOutboxConfig
             "id" uuid NOT NULL,
             "message_id" text NOT NULL,
             "publication_name" text NOT NULL,
+            "routing_key" text NOT NULL,
             "inserted_at" timestamptz NOT NULL,
             "visible_timeout" timestamptz NULL,
+            "claim_token" uuid NULL,
             "published_at" timestamptz NULL,
+            "failed_at" timestamptz NULL,
+            "last_error" text NULL,
             "attempts" int NOT NULL DEFAULT 0,
             "payload" jsonb NOT NULL,
             CONSTRAINT "{2}" PRIMARY KEY ("id")
@@ -122,8 +126,8 @@ public partial class AmanhecerPostgresOutboxProvisioner(AmanhecerRdsOutboxConfig
 
     private const string CreatePendingIndex =
         """
-        CREATE INDEX IF NOT EXISTS "{2}" ON "{0}"."{1}" ("inserted_at")
-            WHERE "published_at" IS NULL AND "visible_timeout" IS NULL;
+        CREATE INDEX IF NOT EXISTS "{2}" ON "{0}"."{1}" ("inserted_at", "visible_timeout")
+            WHERE "published_at" IS NULL AND "failed_at" IS NULL;
         """;
 
     private const string CreatePublishedIndex =

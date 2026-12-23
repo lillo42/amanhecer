@@ -41,6 +41,7 @@ public class InMemoryInboxTests : InboxTests<InMemoryInbox>
             await inbox.StoreAsync(message, transaction);
         }
 
+        await transaction.CommitAsync();
         await Assert.That(inbox.EntryCount).IsEqualTo(4);
 
         var secondTransaction = await BeginTransactionAsync(inbox);
@@ -61,6 +62,7 @@ public class InMemoryInboxTests : InboxTests<InMemoryInbox>
             await inbox.StoreAsync(CreateMessage(), transaction);
         }
 
+        await transaction.CommitAsync();
         await Assert.That(inbox.EntryCount).IsEqualTo(20);
     }
 
@@ -71,30 +73,22 @@ public class InMemoryInboxTests : InboxTests<InMemoryInbox>
     }
 
     [Test]
-    public async Task When_A_Compacted_Entry_Is_Rolled_Back_Should_Not_Throw()
+    public async Task When_A_Staged_Entry_Is_Rolled_Back_Should_Preserve_Committed_Entries()
     {
-        var clock = new MutableTimeProvider();
-        var inbox = new InMemoryInbox(entryLimit: 1, timeProvider: clock);
-        var transaction = await BeginTransactionAsync(inbox);
-
-        clock.Now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var inbox = new InMemoryInbox(entryLimit: 1);
         var first = CreateMessage();
-        await inbox.StoreAsync(first, transaction);
-
-        clock.Now = new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero);
         var second = CreateMessage();
-        await inbox.StoreAsync(second, transaction);
+        var firstTransaction = await BeginTransactionAsync(inbox);
+        await inbox.StoreAsync(first, firstTransaction);
+        await firstTransaction.CommitAsync();
+        var secondTransaction = await BeginTransactionAsync(inbox);
+        await inbox.StoreAsync(second, secondTransaction);
+
+        await secondTransaction.RollbackAsync();
 
         await Assert.That(inbox.EntryCount).IsEqualTo(1);
-
-        await transaction.RollbackAsync();
-
-        await Assert.That(inbox.EntryCount).IsEqualTo(0);
-
-        var secondTransaction = await BeginTransactionAsync(inbox);
-        await Assert.That(await inbox.StoreAsync(first, secondTransaction).AsTask())
-            .IsEqualTo(InboxStoreResponse.Inserted);
-        await Assert.That(await inbox.StoreAsync(second, secondTransaction).AsTask())
+        var thirdTransaction = await BeginTransactionAsync(inbox);
+        await Assert.That(await inbox.StoreAsync(second, thirdTransaction).AsTask())
             .IsEqualTo(InboxStoreResponse.Inserted);
     }
 
@@ -115,6 +109,42 @@ public class InMemoryInboxTests : InboxTests<InMemoryInbox>
             .IsEqualTo(InboxStoreResponse.Inserted);
         await Assert.That(await first.StoreAsync(message, firstTransaction).AsTask())
             .IsEqualTo(InboxStoreResponse.AlreadyProcess);
+    }
+
+    [Test]
+    public async Task When_A_Competing_Transaction_Waits_For_Commit_Should_Report_A_Duplicate()
+    {
+        var inbox = new InMemoryInbox();
+        var message = CreateMessage("tests.shared");
+        var first = await BeginTransactionAsync(inbox);
+        await inbox.StoreAsync(message, first);
+        var second = await BeginTransactionAsync(inbox);
+
+        await Assert.That(await inbox.ExistsAsync(message, second)).IsFalse();
+        var waiting = inbox.StoreAsync(message, second).AsTask();
+
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        await first.CommitAsync();
+        await Assert.That(await waiting).IsEqualTo(InboxStoreResponse.AlreadyProcess);
+        await Assert.That(inbox.EntryCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task When_A_Competing_Transaction_Waits_For_Rollback_Should_Acquire_The_Key()
+    {
+        var inbox = new InMemoryInbox();
+        var message = CreateMessage("tests.shared");
+        var first = await BeginTransactionAsync(inbox);
+        await inbox.StoreAsync(message, first);
+        var second = await BeginTransactionAsync(inbox);
+        var waiting = inbox.StoreAsync(message, second).AsTask();
+
+        await Assert.That(waiting.IsCompleted).IsFalse();
+        await first.RollbackAsync();
+        await Assert.That(await waiting).IsEqualTo(InboxStoreResponse.Inserted);
+        await Assert.That(inbox.EntryCount).IsEqualTo(0);
+        await second.CommitAsync();
+        await Assert.That(inbox.EntryCount).IsEqualTo(1);
     }
 
     private static async Task<InMemoryTransaction> BeginTransactionAsync(InMemoryInbox inbox)

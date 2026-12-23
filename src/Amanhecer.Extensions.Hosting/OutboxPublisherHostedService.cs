@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
@@ -16,11 +17,9 @@ using Microsoft.Extensions.Logging;
 namespace Amanhecer.Extensions.Hosting;
 
 /// <summary>
-/// Background service that drains every outbox registered on the gateways: it repeatedly
-/// loads messages that are still waiting to be published and posts each batch concurrently
-/// to the dispatcher, running one publish loop per outbox. Loaded entries are claimed for the configured
-/// visibility timeout, so a message is posted again only when its publish did not stick
-/// before the timeout lapses.
+/// Background service that drains every outbox registered on the gateways. It claims due
+/// entries, renews active claims, and posts batches concurrently. Expired claims become
+/// eligible again, so delivery remains at least once.
 /// </summary>
 /// <param name="provider">The service provider used to discover the outboxes and resolve
 /// the dispatcher.</param>
@@ -29,10 +28,8 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
     : IHostedService
 {
     /// <summary>
-    /// Counts outbox messages handed to the dispatcher. A confirmation-driven message is
-    /// counted before the broker acknowledges it — a rejected publish increments
-    /// <see cref="PublishFailedCounter"/> afterwards, so published − failed is the transport's
-    /// acceptance, not the number of entries marked published.
+    /// Counts outbox messages accepted by the transport: after a successful post for ordinary
+    /// producers, or after broker acknowledgement for confirmation-driven producers.
     /// </summary>
     private static readonly Counter<int> PublishedCounter = AmanhecerDiagnostics.Meter.CreateCounter<int>(
         "amanhecer.outbox.published",
@@ -63,6 +60,41 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
         "amanhecer.outbox.poll.duration",
         unit: "s",
         description: "Duration of an outbox publish poll.");
+
+    private static readonly Counter<int> PublishTimeoutCounter = AmanhecerDiagnostics.Meter.CreateCounter<int>(
+        "amanhecer.outbox.publish.timeout",
+        unit: "{message}",
+        description: "Number of outbox transport posts that timed out.");
+
+    private static readonly Counter<int> TerminallyFailedCounter = AmanhecerDiagnostics.Meter.CreateCounter<int>(
+        "amanhecer.outbox.failed.terminal",
+        unit: "{message}",
+        description: "Number of outbox entries marked as terminally failed.");
+
+    private static readonly Histogram<int> AttemptsHistogram = AmanhecerDiagnostics.Meter.CreateHistogram<int>(
+        "amanhecer.outbox.publish.attempts",
+        unit: "{attempt}",
+        description: "Claim attempt number used for each outbox publication.");
+
+    private static readonly Histogram<long> PendingHistogram = AmanhecerDiagnostics.Meter.CreateHistogram<long>(
+        "amanhecer.outbox.pending",
+        unit: "{message}",
+        description: "Pending outbox entries observed during an idle poll.");
+
+    private static readonly Histogram<long> TerminalHistogram = AmanhecerDiagnostics.Meter.CreateHistogram<long>(
+        "amanhecer.outbox.terminal",
+        unit: "{message}",
+        description: "Terminally failed outbox entries observed during an idle poll.");
+
+    private static readonly Histogram<double> OldestPendingAgeHistogram = AmanhecerDiagnostics.Meter.CreateHistogram<double>(
+        "amanhecer.outbox.oldest.age",
+        unit: "s",
+        description: "Age of the oldest pending outbox entry observed during an idle poll.");
+
+    private static readonly ThreadLocal<Random> JitterRandom = new(() => new Random());
+
+    private readonly ConcurrentDictionary<(IOutbox Outbox, Guid EntryId, Guid ClaimToken), TaskCompletionSource<bool>>
+        _pendingConfirmations = new();
 
     private CancellationTokenSource? _cancellationTokenSource;
     private IEnumerable<Task>? _backgroundTasks;
@@ -110,10 +142,9 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
     }
 
     /// <summary>
-    /// Subscribes the outbox of every publication whose producer reports publish
-    /// confirmations: an acknowledged message is marked published, a rejected or timed-out
-    /// one is only logged — its outbox entry stays claimed until the visibility timeout
-    /// lapses, and the publish loop deposits and produces it again.
+    /// Subscribes the outbox of every publication whose producer reports publish confirmations.
+    /// Acknowledgement completes the fenced claim. Rejection applies the attempt policy and leaves
+    /// a retryable entry claimed until its visibility deadline expires.
     /// </summary>
     /// <returns>The outbox and publication pairs whose producers confirm publishes, so the
     /// publish loop can leave their entries to confirmation events instead of completing inline.</returns>
@@ -145,21 +176,57 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
                 confirmingProducer.OnPublishedAsync += async confirmation =>
                 {
                     if (!confirmation.Message.Metadata.TryGetValue(MetadataName.OutboxEntryId, out var value)
-                        || value is not Guid entryId)
+                        || value is not Guid entryId
+                        || !confirmation.Message.Metadata.TryGetValue(MetadataName.OutboxClaimToken, out var tokenValue)
+                        || tokenValue is not Guid claimToken)
                     {
                         return;
                     }
 
                     await outbox.MarkAsPublishedAsync(
-                        entryId, timeProvider.GetUtcNow(), CancellationToken.None).AsTask();
+                        entryId, claimToken, timeProvider.GetUtcNow(), CancellationToken.None).AsTask();
                     PublishedCounter.Add(1, new KeyValuePair<string, object?>("amanhecer.outbox.name", outbox.GetType().Name));
+                    if (_pendingConfirmations.TryRemove((outbox, entryId, claimToken), out var completion))
+                    {
+                        completion.TrySetResult(true);
+                    }
                 };
 
-                confirmingProducer.OnPublishErrorAsync += (_, exception) =>
+                confirmingProducer.OnPublishErrorAsync += async (confirmation, exception) =>
                 {
-                    PublishFailedCounter.Add(1, new KeyValuePair<string, object?>("amanhecer.outbox.name", outbox.GetType().Name));
-                    Logger.PublishConfirmationFailed(logger, outbox.GetType().Name, exception);
-                    return Task.CompletedTask;
+                    if (!confirmation.Message.Metadata.TryGetValue(MetadataName.OutboxEntryId, out var value)
+                        || value is not Guid entryId
+                        || !confirmation.Message.Metadata.TryGetValue(MetadataName.OutboxClaimToken, out var tokenValue)
+                        || tokenValue is not Guid claimToken)
+                    {
+                        return;
+                    }
+
+                    confirmation.Message.Metadata.TryGetValue(MetadataName.OutboxEntryAttempts, out var attemptValue);
+                    var attempts = attemptValue is int attempt ? attempt : 1;
+                    var tags = new KeyValuePair<string, object?>[] { new("amanhecer.outbox.name", outbox.GetType().Name) };
+                    try
+                    {
+                        await HandlePublishFailureAsync(
+                            outbox,
+                            entryId,
+                            claimToken,
+                            attempts,
+                            confirmation.Message,
+                            exception ?? new InvalidOperationException("The broker rejected the publish."),
+                            false,
+                            timeProvider,
+                            tags,
+                            CancellationToken.None);
+                        Logger.PublishConfirmationFailed(logger, outbox.GetType().Name, exception);
+                    }
+                    finally
+                    {
+                        if (_pendingConfirmations.TryRemove((outbox, entryId, claimToken), out var completion))
+                        {
+                            completion.TrySetResult(false);
+                        }
+                    }
                 };
             }
         }
@@ -194,14 +261,15 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
     {
         var config = outbox.Configuration;
         var outboxName = outbox.GetType().Name;
-        var metricTags = new KeyValuePair<string, object?>[] { new("outbox.name", outboxName) };
+        var metricTags = new KeyValuePair<string, object?>[] { new("amanhecer.outbox.name", outboxName) };
+        var failureBackoff = config.MinimumFailureBackoff;
 
         while (!cancellationToken.IsCancellationRequested)
         {
             var activity = AmanhecerDiagnostics.ActivitySource.StartActivity("Outbox.Poll", ActivityKind.Internal);
             activity?.SetTag("amanhecer.outbox.name", outboxName);
-
             var pollDuration = Stopwatch.StartNew();
+            TimeSpan delay;
             try
             {
                 var now = timeProvider.GetUtcNow();
@@ -225,7 +293,13 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
                     metricTags,
                     cancellationToken)));
 
-                await Task.Delay(config.PollingDelay, cancellationToken);
+                if (batch.Count == 0)
+                {
+                    await RecordStatisticsAsync(outbox, timeProvider, metricTags, cancellationToken);
+                }
+
+                delay = batch.Count == 0 ? config.IdlePollingDelay : config.PollingDelay;
+                failureBackoff = config.MinimumFailureBackoff;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -235,17 +309,10 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
             {
                 Logger.PollFailed(logger, outboxName, exception);
                 activity?.SetStatus(ActivityStatusCode.Error, exception.Message);
-
-                // Back off before retrying, so a persistently failing broker or store is
-                // not hammered in a tight loop.
-                try
-                {
-                    await Task.Delay(config.PollingDelay, cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
+                delay = AddJitter(failureBackoff, config.MaximumFailureBackoff);
+                failureBackoff = TimeSpan.FromTicks(Math.Min(
+                    config.MaximumFailureBackoff.Ticks,
+                    Math.Max(1, failureBackoff.Ticks * 2)));
             }
             finally
             {
@@ -253,7 +320,31 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
                 PollDurationHistogram.Record(pollDuration.Elapsed.TotalSeconds, metricTags);
                 activity?.Stop();
             }
+
+            try
+            {
+                await DelayAsync(delay, timeProvider, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
         }
+    }
+
+    private static TimeSpan AddJitter(TimeSpan delay, TimeSpan maximum)
+    {
+        var scale = 0.8 + JitterRandom.Value!.NextDouble() * 0.4;
+        return TimeSpan.FromTicks(Math.Min(maximum.Ticks, Math.Max(1, (long)(delay.Ticks * scale))));
+    }
+
+    private static Task DelayAsync(TimeSpan delay, TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+#if NET8_0_OR_GREATER
+        return Task.Delay(delay, timeProvider, cancellationToken);
+#else
+        return Task.Delay(delay, cancellationToken);
+#endif
     }
 
     private async Task PublishEntryAsync(
@@ -267,30 +358,155 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
     {
         var message = entry.Message;
         message.Metadata[MetadataName.OutboxEntryId] = entry.Id;
+        message.Metadata[MetadataName.OutboxEntryAttempts] = entry.Attempts;
+        message.Metadata[MetadataName.OutboxClaimToken] = entry.ClaimToken;
+        AttemptsHistogram.Record(entry.Attempts, metricTags);
+        var confirming = confirmingPublications.Contains((outbox, entry.PublicationName));
+        TaskCompletionSource<bool>? confirmationCompletion = null;
+        if (confirming)
+        {
+            confirmationCompletion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pendingConfirmations[(outbox, entry.Id, entry.ClaimToken)] = confirmationCompletion;
+        }
+
+        using var publishTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        publishTimeout.CancelAfter(outbox.Configuration.PublishTimeout);
 
         try
         {
-            await dispatcher.PostAsync(message, cancellationToken);
-
-            // Producers with publish confirmation mark the entry through OnPublishedAsync;
-            // other messages are confirmed by the post itself.
-            if (!confirmingPublications.Contains((outbox, entry.PublicationName)))
-            {
-                await outbox.MarkAsPublishedAsync(
-                    entry.Id, timeProvider.GetUtcNow(), cancellationToken);
-                PublishedCounter.Add(1, metricTags);
-            }
+            var work = PublishCoreAsync(
+                outbox, entry, dispatcher, timeProvider, confirming,
+                confirmationCompletion, publishTimeout.Token, cancellationToken);
+            await RunWithHeartbeatAsync(outbox, entry, work, timeProvider, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
+        catch (OperationCanceledException) when (publishTimeout.IsCancellationRequested)
+        {
+            var exception = new TimeoutException(
+                $"Publishing outbox entry '{entry.Id}' exceeded {outbox.Configuration.PublishTimeout}.");
+            await HandlePublishFailureAsync(
+                outbox, entry.Id, entry.ClaimToken, entry.Attempts, message, exception, true,
+                timeProvider, metricTags, cancellationToken);
+        }
         catch (Exception exception)
         {
-            // The entry stays claimed until its visibility timeout lapses. Other entries
-            // published concurrently by this batch are unaffected.
-            PublishFailedCounter.Add(1, metricTags);
-            Logger.MessagePublishFailed(logger, outbox.GetType().Name, message.Id, exception);
+            await HandlePublishFailureAsync(
+                outbox, entry.Id, entry.ClaimToken, entry.Attempts, message, exception, false,
+                timeProvider, metricTags, cancellationToken);
+        }
+        finally
+        {
+            if (confirming &&
+                _pendingConfirmations.TryRemove((outbox, entry.Id, entry.ClaimToken), out var completion))
+            {
+                completion.TrySetResult(false);
+            }
+        }
+    }
+
+    private async Task PublishCoreAsync(
+        IOutbox outbox,
+        OutboxEntry entry,
+        IDispatcher dispatcher,
+        TimeProvider timeProvider,
+        bool confirming,
+        TaskCompletionSource<bool>? confirmationCompletion,
+        CancellationToken publishCancellationToken,
+        CancellationToken cancellationToken)
+    {
+        await dispatcher.PostAsync(
+            entry.Message,
+            new AmanhecerContext { RoutingKey = entry.RoutingKey },
+            publishCancellationToken);
+
+        if (confirming)
+        {
+            await confirmationCompletion!.Task;
+            return;
+        }
+
+        await outbox.MarkAsPublishedAsync(
+            entry.Id, entry.ClaimToken, timeProvider.GetUtcNow(), cancellationToken);
+        PublishedCounter.Add(1, new KeyValuePair<string, object?>("amanhecer.outbox.name", outbox.GetType().Name));
+    }
+
+    private async Task RunWithHeartbeatAsync(
+        IOutbox outbox,
+        OutboxEntry entry,
+        Task work,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var interval = outbox.Configuration.ClaimHeartbeatInterval ??
+                       TimeSpan.FromTicks(Math.Max(1, outbox.Configuration.VisibilityTimeout.Ticks / 3));
+
+        while (!work.IsCompleted)
+        {
+            await DelayAsync(interval, timeProvider, cancellationToken);
+            if (work.IsCompleted)
+            {
+                break;
+            }
+
+            var renewed = await outbox.RenewClaimsAsync(
+                [entry.Id], entry.ClaimToken, timeProvider.GetUtcNow().Add(outbox.Configuration.VisibilityTimeout),
+                cancellationToken);
+            if (renewed != 1)
+            {
+                throw new InvalidOperationException(
+                    $"The outbox claim for entry '{entry.Id}' could not be renewed because another publisher owns it.");
+            }
+        }
+
+        await work;
+    }
+
+    private async Task HandlePublishFailureAsync(
+        IOutbox outbox,
+        Guid entryId,
+        Guid claimToken,
+        int attempts,
+        Message message,
+        Exception exception,
+        bool timedOut,
+        TimeProvider timeProvider,
+        KeyValuePair<string, object?>[] metricTags,
+        CancellationToken cancellationToken)
+    {
+        PublishFailedCounter.Add(1, metricTags);
+        if (timedOut)
+        {
+            PublishTimeoutCounter.Add(1, metricTags);
+        }
+
+        if (outbox.Configuration.MaxAttempts > 0 && attempts >= outbox.Configuration.MaxAttempts)
+        {
+            await outbox.MarkAsFailedAsync(
+                entryId, claimToken, exception.ToString(), timeProvider.GetUtcNow(), cancellationToken);
+            TerminallyFailedCounter.Add(1, metricTags);
+            Logger.MessageTerminal(logger, outbox.GetType().Name, message.Id, attempts, exception);
+            return;
+        }
+
+        Logger.MessagePublishFailed(logger, outbox.GetType().Name, message.Id, exception);
+    }
+
+    private static async Task RecordStatisticsAsync(
+        IOutbox outbox,
+        TimeProvider timeProvider,
+        KeyValuePair<string, object?>[] metricTags,
+        CancellationToken cancellationToken)
+    {
+        var statistics = await outbox.GetStatisticsAsync(cancellationToken);
+        PendingHistogram.Record(statistics.PendingCount, metricTags);
+        TerminalHistogram.Record(statistics.TerminallyFailedCount, metricTags);
+        if (statistics.OldestPendingAt.HasValue)
+        {
+            var age = timeProvider.GetUtcNow() - statistics.OldestPendingAt.Value;
+            OldestPendingAgeHistogram.Record(Math.Max(0, age.TotalSeconds), metricTags);
         }
     }
 
@@ -303,6 +519,11 @@ public partial class OutboxPublisherHostedService(IServiceProvider provider, ILo
         [LoggerMessage(LogLevel.Warning,
             "Failed to publish message {MessageId} from outbox {OutboxName}; it will be produced again")]
         public static partial void MessagePublishFailed(ILogger logger, string outboxName, string messageId, Exception exception);
+
+        [LoggerMessage(LogLevel.Error,
+            "Outbox message {MessageId} in {OutboxName} reached {Attempts} attempts and was marked as terminally failed")]
+        public static partial void MessageTerminal(
+            ILogger logger, string outboxName, string messageId, int attempts, Exception exception);
 
         [LoggerMessage(LogLevel.Error,
             "Failed to poll the outbox {OutboxName} for pending messages")]

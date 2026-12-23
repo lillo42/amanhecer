@@ -146,7 +146,7 @@ The in-memory and PostgreSQL test projects contain complete fixtures. PostgreSQL
 
 - `src/Amanhecer.Abstractions` — interfaces, base classes, attributes and contexts.
 - `src/Amanhecer` — the dispatcher, pipeline, factories, configurators, messaging abstractions and DI extensions.
-- `src/Amanhecer.InMemory` — in-memory transport for the messaging gateway (channel-backed queues).
+- `src/Amanhecer.InMemory` — in-memory transport and transactional inbox/outbox stores.
 - `src/Amanhecer.RabbitMq` — RabbitMQ transport for the messaging gateway.
 - `src/Amanhecer.ConfluentKafka` — Kafka transport for the messaging gateway, built on Confluent.Kafka.
 - `src/Amanhecer.Dekaf` — Kafka transport for the messaging gateway, built on Dekaf (pure C#).

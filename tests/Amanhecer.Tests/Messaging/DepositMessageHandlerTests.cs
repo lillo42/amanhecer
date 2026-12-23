@@ -235,9 +235,27 @@ public class DepositMessageHandlerTests
         }
 
         public ValueTask MarkAsPublishedAsync(
-            Guid id, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
+            Guid id, Guid claimToken, DateTimeOffset publishedAt, CancellationToken cancellationToken = default)
         {
             return new ValueTask();
+        }
+
+        public ValueTask<int> RenewClaimsAsync(
+            IReadOnlyCollection<Guid> ids, Guid claimToken, DateTimeOffset invisibleUntil,
+            CancellationToken cancellationToken = default)
+        {
+            return new ValueTask<int>(ids.Count);
+        }
+
+        public ValueTask MarkAsFailedAsync(
+            Guid id, Guid claimToken, string error, DateTimeOffset failedAt, CancellationToken cancellationToken = default)
+        {
+            return new ValueTask();
+        }
+
+        public ValueTask<OutboxStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default)
+        {
+            return new ValueTask<OutboxStatistics>(new OutboxStatistics(0, 0, null));
         }
 
         public ValueTask CleanupAsync(DateTimeOffset before, int batchSize, ITransaction transaction,

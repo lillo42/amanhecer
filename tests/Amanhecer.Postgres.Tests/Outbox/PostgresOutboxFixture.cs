@@ -49,6 +49,7 @@ internal sealed class PostgresOutboxFixture : OutboxTestFixture<AmanhecerPostgre
     {
         var publication = Substitute.For<IPublication>();
         publication.Name.Returns(publicationName);
+        publication.RoutingKey.Returns($"routing.{publicationName}");
 
         var message = new Message
         {

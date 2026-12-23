@@ -119,6 +119,36 @@ a different database.
 dotnet run --project tests/Amanhecer.Postgres.Tests -f net10.0
 ```
 
+## Other relational provider tests
+
+MySQL, SQL Server, Oracle and Db2 run the same store contracts against real databases in
+separate GitHub Actions jobs. Start the required service with its Podman-compatible compose
+file and run its test project:
+
+```bash
+podman compose -f docker-compose-mysql.yaml up -d
+podman compose -f docker-compose-sqlserver.yaml up -d
+podman compose -f docker-compose-oracle.yaml up -d
+podman compose -f docker-compose-db2.yaml up -d
+
+dotnet test tests/Amanhecer.MySql.Tests/Amanhecer.MySql.Tests.csproj
+dotnet test tests/Amanhecer.SqlServer.Tests/Amanhecer.SqlServer.Tests.csproj
+dotnet test tests/Amanhecer.Oracle.Tests/Amanhecer.Oracle.Tests.csproj
+dotnet test tests/Amanhecer.Db2.Tests/Amanhecer.Db2.Tests.csproj
+```
+
+The test defaults match the compose files. Override them with
+`AMANHECER_MYSQL_CONNECTION_STRING`, `AMANHECER_SQLSERVER_CONNECTION_STRING`,
+`AMANHECER_ORACLE_CONNECTION_STRING` or `AMANHECER_DB2_CONNECTION_STRING`.
+Oracle and Db2 can take several minutes to become healthy. Db2 requires a 64-bit Windows or
+Linux IBM driver; the project selects the driver for the build host.
+
+SQLite tests use an isolated temporary database per fixture and need no service:
+
+```bash
+dotnet test tests/Amanhecer.Sqlite.Tests/Amanhecer.Sqlite.Tests.csproj
+```
+
 ## Inbox and outbox provider contract tests
 
 `tests/Amanhecer.Messaging.Base.Tests/Stores` contains the provider-agnostic `InboxTests<TInbox>` and `OutboxTests<TOutbox>` contracts. They cover deduplication, transactions, existence or claiming, publication, cleanup, message round-tripping, concurrency, and cancellation. Every store provider runs these contracts against its real implementation.
@@ -150,7 +180,7 @@ The in-memory and PostgreSQL test projects contain complete fixtures. PostgreSQL
 - `src/Amanhecer.RabbitMq` — RabbitMQ transport for the messaging gateway.
 - `src/Amanhecer.ConfluentKafka` — Kafka transport for the messaging gateway, built on Confluent.Kafka.
 - `src/Amanhecer.Dekaf` — Kafka transport for the messaging gateway, built on Dekaf (pure C#).
-- `src/Amanhecer.Postgres` — PostgreSQL inbox (at-most-once) and outbox (at-least-once) stores, with provisioners.
+- `src/Amanhecer.Postgres`, `src/Amanhecer.MySql`, `src/Amanhecer.SqlServer`, `src/Amanhecer.Sqlite`, `src/Amanhecer.Oracle`, `src/Amanhecer.Db2` — transactional inbox/outbox stores and provisioners.
 - `src/Amanhecer.Compression.LZ4`, `src/Amanhecer.Compression.Snappier`, `src/Amanhecer.Compression.Zstd` — payload compression transformers (LZ4, Snappy, Zstandard).
 - `src/Amanhecer.Extensions.Hosting` — generic-host integration running the message consumers.
 - `src/Amanhecer.OpenTelemetry` — OpenTelemetry instrumentation.

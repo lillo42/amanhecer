@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(AmanhecerTargetFrameworks)</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <Description>SQLite inbox and outbox stores for Amanhecer, using Microsoft.Data.Sqlite transactions.</Description>
+    <PackageTags>mediator;cqrs;messaging;dispatcher;sqlite;database;inbox;outbox;cloudevents;middleware;pipeline</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Amanhecer\Amanhecer.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net462'">
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+
+</Project>

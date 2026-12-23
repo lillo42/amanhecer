@@ -7,9 +7,13 @@ duplicates are possible. Attach the outbox to a publication — or to a gateway,
 for all its publications — through the fluent API on configurators that implement
 `IOutboxConfigurator` (RabbitMQ classic queues, Confluent Kafka, Dekaf, and in-memory).
 
-The PostgreSQL implementation lives in the `Amanhecer.Postgres` package
-([package README](../src/Amanhecer.Postgres/README.md)); the in-memory one in
-`Amanhecer.InMemory`. See [Inbox](inbox.md) for the consume side.
+Relational implementations live in `Amanhecer.Postgres`, `Amanhecer.MySql`,
+`Amanhecer.SqlServer`, `Amanhecer.Sqlite`, `Amanhecer.Oracle` and `Amanhecer.Db2`.
+Their fluent methods are respectively `UsePostgresOutbox`, `UseMySqlOutbox`,
+`UseSqlServerOutbox`, `UseSqliteOutbox`, `UseOracleOutbox` and `UseDb2Outbox`.
+The in-memory implementation lives in `Amanhecer.InMemory`. See [Inbox](inbox.md)
+for the consume side. Each relational package README documents its schema and database
+version requirements.
 
 ## Attaching an outbox
 
@@ -176,6 +180,18 @@ The repository ships a compose file matching the test defaults
 podman compose -f docker-compose-postgres.yaml up -d
 # or: docker compose -f docker-compose-postgres.yaml up -d
 ```
+
+## Other relational stores
+
+MySQL, SQL Server, SQLite, Oracle and Db2 retain the same entry state and fencing fields as
+PostgreSQL. Their packages use the native claim mechanism: locked candidate selection and an
+update on MySQL, Oracle and Db2; a CTE `UPDATE ... OUTPUT` on SQL Server; and
+`UPDATE ... RETURNING` on SQLite. All claims commit before transport publication.
+
+Provider defaults are the connection database for MySQL, `dbo` for SQL Server, `main` for
+SQLite, the connected user for Oracle and the current schema for Db2. Oracle custom schemas
+must be pre-created. Provider READMEs document identifier lengths, storage types, supported
+versions and local Podman setup.
 
 ## Caveats and limits
 

@@ -23,6 +23,9 @@ jobs:
       - name: "Test InMemory (TUnit timeout: 5 minutes)"
         run: dotnet test tests/Amanhecer.InMemory.Tests/Amanhecer.InMemory.Tests.csproj --configuration Release
 
+      - name: Test SQLite
+        run: dotnet test tests/Amanhecer.Sqlite.Tests/Amanhecer.Sqlite.Tests.csproj --configuration Release
+
       - name: Test Abstractions
         run: dotnet test tests/Amanhecer.Abstractions.Tests/Amanhecer.Abstractions.Tests.csproj --configuration Release
 
@@ -136,6 +139,114 @@ jobs:
         env:
           AMANHECER_POSTGRES_CONNECTION_STRING: "Host=localhost;Database=amanhecer;Username=postgres;Password=postgres"
         run: dotnet test tests/Amanhecer.Postgres.Tests/Amanhecer.Postgres.Tests.csproj --configuration Release
+
+  mysql:
+    needs: build
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: mysql
+          MYSQL_DATABASE: amanhecer
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h localhost -pmysql --silent"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+      - run: dotnet restore Amanhecer.slnx
+      - name: Test MySQL
+        env:
+          AMANHECER_MYSQL_CONNECTION_STRING: "Server=localhost;Port=3306;Database=amanhecer;User ID=root;Password=mysql"
+        run: dotnet test tests/Amanhecer.MySql.Tests/Amanhecer.MySql.Tests.csproj --configuration Release
+
+  sqlserver:
+    needs: build
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Amanhecer!Test123
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Amanhecer!Test123' -C -Q 'SELECT 1' -b"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+      - run: dotnet restore Amanhecer.slnx
+      - name: Create test database
+        run: docker exec $(docker ps -q --filter publish=1433) /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Amanhecer!Test123' -C -Q "IF DB_ID('amanhecer') IS NULL CREATE DATABASE [amanhecer]" -b
+      - name: Test SQL Server
+        env:
+          AMANHECER_SQLSERVER_CONNECTION_STRING: "Server=127.0.0.1,1433;Database=amanhecer;User Id=sa;Password=Amanhecer!Test123;TrustServerCertificate=True"
+        run: dotnet test tests/Amanhecer.SqlServer.Tests/Amanhecer.SqlServer.Tests.csproj --configuration Release
+
+  oracle:
+    needs: build
+    runs-on: ubuntu-latest
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23.9-slim
+        env:
+          ORACLE_PASSWORD: oracle
+          APP_USER: amanhecer
+          APP_USER_PASSWORD: oracle
+        ports:
+          - 1521:1521
+        options: >-
+          --health-cmd "healthcheck.sh"
+          --health-interval 20s
+          --health-timeout 20s
+          --health-retries 30
+          --health-start-period 120s
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+      - run: dotnet restore Amanhecer.slnx
+      - name: Test Oracle
+        env:
+          AMANHECER_ORACLE_CONNECTION_STRING: "User Id=amanhecer;Password=oracle;Data Source=localhost:1521/FREEPDB1"
+        run: dotnet test tests/Amanhecer.Oracle.Tests/Amanhecer.Oracle.Tests.csproj --configuration Release
+
+  db2:
+    needs: build
+    runs-on: ubuntu-latest
+    services:
+      db2:
+        image: icr.io/db2_community/db2:11.5.9.0
+        env:
+          LICENSE: accept
+          DB2INST1_PASSWORD: db2-password
+          DBNAME: AMANHEC
+          PERSISTENT_HOME: false
+        ports:
+          - 50000:50000
+        options: >-
+          --privileged
+          --health-cmd "su - db2inst1 -c 'db2 connect to AMANHEC >/dev/null && db2 SELECT 1 FROM SYSIBM.SYSDUMMY1 >/dev/null'"
+          --health-interval 20s
+          --health-timeout 20s
+          --health-retries 30
+          --health-start-period 180s
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+      - run: dotnet restore Amanhecer.slnx
+      - name: Test Db2
+        env:
+          AMANHECER_DB2_CONNECTION_STRING: "Server=localhost:50000;Database=AMANHEC;User ID=db2inst1;Password=db2-password"
+        run: dotnet test tests/Amanhecer.Db2.Tests/Amanhecer.Db2.Tests.csproj --configuration Release
 
   kafka:
     needs: build

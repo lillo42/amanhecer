@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>$(AmanhecerTargetFrameworks)</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <Description>SQL Server inbox and outbox stores for Amanhecer, using Microsoft.Data.SqlClient transactions.</Description>
+    <PackageTags>mediator;cqrs;messaging;dispatcher;sqlserver;sqlclient;database;inbox;outbox;cloudevents;middleware;pipeline</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Amanhecer\Amanhecer.csproj" />
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" VersionOverride="10.0.16"
+      Condition="'$(TargetFramework)' == 'net8.0' OR '$(TargetFramework)' == 'net9.0' OR '$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs"
+      Condition="'$(TargetFramework)' == 'net462' OR '$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net11.0'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net462'">
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+</Project>

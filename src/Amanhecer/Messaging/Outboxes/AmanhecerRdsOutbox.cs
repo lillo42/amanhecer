@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -108,7 +109,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
         int batchSize, CancellationToken cancellationToken = default)
     {
         var claimToken = Uuid.NewGuid();
-        var transaction = await TransactionManager.BeginAsync(cancellationToken);
+        var transaction = await BeginClaimTransactionAsync(cancellationToken);
 
         try
         {
@@ -121,32 +122,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
                     nameof(transaction));
             }
 
-            var entries = new List<OutboxEntry>();
-
-#if NETFRAMEWORK || NETSTANDARD
-            using (var command = CreateClaimCommand(rdsTransaction, claimToken, now, invisibleUntil, batchSize))
-#else
-            await using (var command = CreateClaimCommand(rdsTransaction, claimToken, now, invisibleUntil, batchSize))
-#endif
-            {
-                command.CommandTimeout = Configuration.CommandTimeout;
-
-#if NETFRAMEWORK || NETSTANDARD
-                using var reader = await command.ExecuteReaderAsync(cancellationToken);
-#else
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-#endif
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    entries.Add(new OutboxEntry(
-                        reader.GetGuid(0),
-                        reader.GetString(1),
-                        reader.GetString(4),
-                        reader.GetGuid(5),
-                        reader.GetInt32(2),
-                        StoreMessageConverter.ToMessage(DeserializeStoreMessage(reader))));
-                }
-            }
+            var entries = await ClaimAsync(rdsTransaction, claimToken, now, invisibleUntil, batchSize, cancellationToken);
 
             await transaction.CommitAsync(cancellationToken);
 
@@ -191,6 +167,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
+                command.Transaction = rdsTransaction.Transaction;
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -237,6 +214,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
+                command.Transaction = rdsTransaction.Transaction;
                 renewed = await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -278,6 +256,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
+                command.Transaction = rdsTransaction.Transaction;
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -318,6 +297,7 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
 #endif
             {
                 command.CommandTimeout = Configuration.CommandTimeout;
+                command.Transaction = rdsTransaction.Transaction;
 #if NETFRAMEWORK || NETSTANDARD
                 using var reader = await command.ExecuteReaderAsync(cancellationToken);
 #else
@@ -329,9 +309,9 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
                 }
 
                 statistics = new OutboxStatistics(
-                    reader.GetInt64(0),
-                    reader.GetInt64(1),
-                    reader.IsDBNull(2) ? null : reader.GetFieldValue<DateTimeOffset>(2));
+                    Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
+                    Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(2) ? null : GetDateTimeOffset(reader.GetValue(2)));
             }
 
             await transaction.CommitAsync(cancellationToken);
@@ -387,6 +367,103 @@ public abstract class AmanhecerRdsOutbox(AmanhecerRdsOutboxConfiguration configu
     /// <param name="publication">The publication the message is deposited for.</param>
     /// <returns>The command that inserts the outbox entry.</returns>
     protected abstract DbCommand CreateDepositCommand(DbConnection connection, Message message, IPublication publication);
+
+    /// <summary>
+    /// Begins the transaction used to claim entries. Providers with multi-statement claims
+    /// can override this to require a local transaction even when ordinary deposits do not.
+    /// </summary>
+    protected virtual ValueTask<ITransaction> BeginClaimTransactionAsync(CancellationToken cancellationToken)
+    {
+        return TransactionManager.BeginAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Claims and returns entries within the supplied transaction. The default implementation
+    /// executes <see cref="CreateClaimCommand"/>; providers can override the complete operation
+    /// when their SQL dialect requires multiple statements.
+    /// </summary>
+    protected virtual async ValueTask<IReadOnlyCollection<OutboxEntry>> ClaimAsync(
+        IRdsTransaction transaction, Guid claimToken,
+        DateTimeOffset now, DateTimeOffset invisibleUntil, int batchSize,
+        CancellationToken cancellationToken)
+    {
+#if NETFRAMEWORK || NETSTANDARD
+        using var command = CreateClaimCommand(transaction, claimToken, now, invisibleUntil, batchSize);
+#else
+        await using var command = CreateClaimCommand(transaction, claimToken, now, invisibleUntil, batchSize);
+#endif
+        command.CommandTimeout = Configuration.CommandTimeout;
+        command.Transaction = transaction.Transaction;
+        return await ExecuteClaimCommandAsync(command, cancellationToken);
+    }
+
+    /// <summary>
+    /// Executes a command returning claimed rows in the standard relational outbox shape.
+    /// </summary>
+    protected async ValueTask<IReadOnlyCollection<OutboxEntry>> ExecuteClaimCommandAsync(
+        DbCommand command, CancellationToken cancellationToken)
+    {
+        var entries = new List<OutboxEntry>();
+#if NETFRAMEWORK || NETSTANDARD
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+#else
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+#endif
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            entries.Add(ReadOutboxEntry(reader));
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// Reads a claimed row containing id, publication name, attempts, payload, routing key
+    /// and claim token in that order.
+    /// </summary>
+    protected static OutboxEntry ReadOutboxEntry(DbDataReader reader)
+    {
+        return new OutboxEntry(
+            GetGuid(reader.GetValue(0)),
+            reader.GetString(1),
+            reader.GetString(4),
+            GetGuid(reader.GetValue(5)),
+            Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
+            StoreMessageConverter.ToMessage(DeserializeStoreMessage(reader)));
+    }
+
+    /// <summary>
+    /// Converts the provider's persisted GUID representation to a <see cref="Guid"/>.
+    /// </summary>
+    protected static Guid GetGuid(object value)
+    {
+        return value switch
+        {
+            Guid guid => guid,
+            string text => Guid.Parse(text),
+            byte[] bytes => new Guid(bytes),
+            _ => throw new InvalidOperationException(
+                $"The outbox entry identifier has unsupported type '{value.GetType().Name}'.")
+        };
+    }
+
+    /// <summary>
+    /// Converts the provider's persisted timestamp representation to UTC.
+    /// </summary>
+    protected static DateTimeOffset GetDateTimeOffset(object value)
+    {
+        return value switch
+        {
+            DateTimeOffset timestamp => timestamp.ToUniversalTime(),
+            DateTime timestamp when timestamp.Kind == DateTimeKind.Unspecified =>
+                new DateTimeOffset(DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)),
+            DateTime timestamp => new DateTimeOffset(timestamp.ToUniversalTime(), TimeSpan.Zero),
+            string text => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+            long ticks => new DateTimeOffset(ticks, TimeSpan.Zero),
+            _ => throw new InvalidOperationException(
+                $"The outbox timestamp has unsupported type '{value.GetType().Name}'.")
+        };
+    }
 
     /// <summary>
     /// Creates the command that claims the messages waiting to be published, bound to the

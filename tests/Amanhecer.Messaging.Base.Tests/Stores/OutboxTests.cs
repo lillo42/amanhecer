@@ -319,6 +319,21 @@ public abstract class OutboxTests<TOutbox>
     }
 
     [Test]
+    public async Task When_Claiming_Small_Batches_Should_Return_All_Messages()
+    {
+        await Fixture.DepositCommittedAsync(Fixture.CreateMessage());
+        await Fixture.DepositCommittedAsync(Fixture.CreateMessage());
+        var invisibleUntil = DateTimeOffset.UtcNow.AddMinutes(1);
+
+        var first = await ClaimAsync(invisibleUntil, 1);
+        var second = await ClaimAsync(invisibleUntil, 1);
+
+        var claimedIds = first.Select(entry => entry.Id).Concat(second.Select(entry => entry.Id)).ToArray();
+        await Assert.That(claimedIds.Length).IsEqualTo(2);
+        await Assert.That(claimedIds.Distinct().Count()).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task When_Claiming_Concurrently_Should_Return_Disjoint_Messages()
     {
         await Fixture.DepositCommittedAsync(Fixture.CreateMessage());

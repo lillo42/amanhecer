@@ -148,17 +148,29 @@ public abstract class AmanhecerRdsTransactionManager(
 
         DbTransaction? transaction = null;
 
-        if (createTransaction)
+        try
+        {
+            if (createTransaction)
+            {
+#if NETSTANDARD || NETFRAMEWORK
+                transaction = connection.BeginTransaction(isolationLevel);
+#else
+                transaction = await connection.BeginTransactionAsync(isolationLevel, cancellationToken)
+                    .ConfigureAwait(false);
+#endif
+            }
+
+            return new AmanhecerRdsTransaction(connection, transaction);
+        }
+        catch
         {
 #if NETSTANDARD || NETFRAMEWORK
-            transaction = connection.BeginTransaction(isolationLevel);
+            connection.Dispose();
 #else
-            transaction = await connection.BeginTransactionAsync(isolationLevel, cancellationToken)
-                .ConfigureAwait(false);
+            await connection.DisposeAsync().ConfigureAwait(false);
 #endif
+            throw;
         }
-
-        return new AmanhecerRdsTransaction(connection, transaction);
     }
 
 #if !NETSTANDARD
@@ -166,17 +178,29 @@ public abstract class AmanhecerRdsTransactionManager(
     {
         DbTransaction? transaction = null;
 
-        if (createTransaction)
+        try
+        {
+            if (createTransaction)
+            {
+#if NETFRAMEWORK
+                transaction = connection.BeginTransaction(isolationLevel);
+#else
+                transaction = await connection.BeginTransactionAsync(isolationLevel, cancellationToken)
+                    .ConfigureAwait(false);
+#endif
+            }
+
+            return new AmanhecerRdsTransaction(connection, transaction);
+        }
+        catch
         {
 #if NETFRAMEWORK
-            transaction = connection.BeginTransaction(isolationLevel);
+            connection.Dispose();
 #else
-            transaction = await connection.BeginTransactionAsync(isolationLevel, cancellationToken)
-                .ConfigureAwait(false);
+            await connection.DisposeAsync().ConfigureAwait(false);
 #endif
+            throw;
         }
-
-        return new AmanhecerRdsTransaction(connection, transaction);
     }
 #endif
 

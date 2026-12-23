@@ -44,7 +44,7 @@ public abstract class AmanhecerRdsOutboxConfiguration(string connectionString) :
     /// provisioning prepares it: assume it exists (no action), validate it exists (fail
     /// when missing) or create it when missing. Defaults to
     /// <see cref="StoreProvisionerStrategy.AssumeExists"/>, so no data definition runs
-    /// unless it is asked for — create the store with the PostgreSQL provisioner or opt
+    /// unless it is asked for — create the store with the provider's provisioner or opt
     /// into <see cref="StoreProvisionerStrategy.CreateIfNotExists"/>.
     /// </summary>
     public StoreProvisionerStrategy ProvisionerStrategy { get; set; } = StoreProvisionerStrategy.AssumeExists;
@@ -61,7 +61,7 @@ public abstract class AmanhecerRdsOutboxConfiguration(string connectionString) :
     /// command-bound database transaction, so handler code that expects
     /// <c>Transaction.Current</c> joins the same commit. Defaults to <c>false</c>. Note
     /// that enlisting a second connection in the same scope promotes it to a distributed
-    /// transaction, which PostgreSQL rejects.
+    /// transaction, which the database provider may reject.
     /// </summary>
     public bool UseTransactionScope { get; set; }
 }

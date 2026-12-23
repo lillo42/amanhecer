@@ -1,5 +1,6 @@
 using System;
 using System.Data.Common;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions.Messaging;
@@ -86,7 +87,12 @@ public abstract class AmanhecerRdsInbox(AmanhecerRdsInboxConfiguration configura
 
         var result = await command.ExecuteScalarAsync(cancellationToken);
 
-        return result is bool exists && exists;
+        return result switch
+        {
+            null or DBNull => false,
+            bool exists => exists,
+            _ => Convert.ToBoolean(result, CultureInfo.InvariantCulture)
+        };
     }
 
     /// <inheritdoc cref="IInbox.CleanupAsync"/>

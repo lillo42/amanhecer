@@ -5,9 +5,13 @@ is not dispatched again. Attach it to a subscription — or to a gateway, as the
 all its subscriptions — through the fluent API on configurators that implement
 `IInboxConfigurator` (RabbitMQ classic queues, Confluent Kafka, Dekaf, and in-memory).
 
-The PostgreSQL implementation lives in the `Amanhecer.Postgres` package
-([package README](../src/Amanhecer.Postgres/README.md)); the in-memory one in
-`Amanhecer.InMemory`. See [Outbox](outbox.md) for the publish side.
+Relational implementations live in `Amanhecer.Postgres`, `Amanhecer.MySql`,
+`Amanhecer.SqlServer`, `Amanhecer.Sqlite`, `Amanhecer.Oracle` and `Amanhecer.Db2`.
+Their fluent methods are respectively `UsePostgresInbox`, `UseMySqlInbox`,
+`UseSqlServerInbox`, `UseSqliteInbox`, `UseOracleInbox` and `UseDb2Inbox`.
+The in-memory implementation lives in `Amanhecer.InMemory`. See [Outbox](outbox.md)
+for the publish side. Each relational package README documents its schema and database
+version requirements.
 
 ## Attaching an inbox
 

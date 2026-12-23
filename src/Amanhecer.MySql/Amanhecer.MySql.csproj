@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>$(AmanhecerTargetFrameworks)</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <Description>MySQL inbox and outbox stores for Amanhecer, using MySqlConnector transactions.</Description>
+    <PackageTags>mediator;cqrs;messaging;dispatcher;mysql;database;inbox;outbox;cloudevents;middleware;pipeline</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Amanhecer\Amanhecer.csproj" />
+    <PackageReference Include="MySqlConnector" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net462'">
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+</Project>

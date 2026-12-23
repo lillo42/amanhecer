@@ -97,7 +97,15 @@ public class RabbitMqStreamGateway : Gateway<RabbitMqStreamPublication, RabbitMq
         {
             publication.UserId ??= UserId;
 
-            var config = new ProducerConfig(streamSystem, publication.Stream);
+            // The wrapper does not exist yet when the config is built, so the handler captures
+            // the variable: confirmations cannot fire before Create returns and the variable
+            // is assigned, since both happen synchronously on this thread.
+            RabbitMqStreamProducer? rabbitMqProducer = null;
+            var config = new ProducerConfig(streamSystem, publication.Stream)
+            {
+                ConfirmationHandler = confirmation =>
+                    rabbitMqProducer!.HandleConfirmationAsync(confirmation)
+            };
             if (publication is RabbitMqSuperStreamPublication superStreamPublication)
             {
                 config.SuperStreamConfig = superStreamPublication.SuperStreamConfig;
@@ -106,7 +114,9 @@ public class RabbitMqStreamGateway : Gateway<RabbitMqStreamPublication, RabbitMq
             publication.Configure?.Invoke(config);
 
             var producer = Producer.Create(config).GetAwaiter().GetResult();
-            var rabbitMqProducer = new RabbitMqStreamProducer(producer);
+            rabbitMqProducer = new RabbitMqStreamProducer(
+                producer,
+                LoggerFactory?.CreateLogger<RabbitMqStreamProducer>());
             _producers.Add(rabbitMqProducer);
             producers.Add(publication.RoutingKey, rabbitMqProducer);
         }

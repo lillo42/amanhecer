@@ -340,4 +340,83 @@ public interface IDispatcher
     /// <returns>A <see cref="ValueTask"/> that completes when the message has been posted.</returns>
     ValueTask PostAsync(Message message, AmanhecerContext context,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for it
+    /// (instead of producing it to the broker), using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <typeparam name="T">The type of the message to deposit.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    void Deposit<T>(T message);
+
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for it
+    /// (instead of producing it to the broker), using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    void Deposit(Message message);
+
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for the
+    /// context's routing key (instead of producing it to the broker), using the provided context.
+    /// </summary>
+    /// <typeparam name="T">The type of the message to deposit.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">Additional context (routing key, metadata, executing strategy) for the dispatch.</param>
+    void Deposit<T>(T message, AmanhecerContext context);
+
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for the
+    /// context's routing key (instead of producing it to the broker), using the provided context.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">Additional context (routing key, metadata, executing strategy) for the dispatch.</param>
+    void Deposit(Message message, AmanhecerContext context);
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for it
+    /// (instead of producing it to the broker), using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <typeparam name="T">The type of the message to deposit.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="cancellationToken">A token to observe while waiting for the operation to complete.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    ValueTask DepositAsync<T>(T message, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for it
+    /// (instead of producing it to the broker), using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="cancellationToken">A token to observe while waiting for the operation to complete.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    ValueTask DepositAsync(Message message, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for the
+    /// context's routing key (instead of producing it to the broker), using the provided context.
+    /// </summary>
+    /// <typeparam name="T">The type of the message to deposit.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">Additional context (routing key, metadata, executing strategy) for the dispatch.</param>
+    /// <param name="cancellationToken">A token to observe while waiting for the operation to complete.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    ValueTask DepositAsync<T>(T message, AmanhecerContext context, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for the
+    /// context's routing key (instead of producing it to the broker), using the provided context.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">Additional context (routing key, metadata, executing strategy) for the dispatch.</param>
+    /// <param name="cancellationToken">A token to observe while waiting for the operation to complete.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    /// <remarks>
+    /// The message is recorded in the outbox of the publication resolved for its routing key:
+    /// it becomes visible to the outbox publisher only when the transaction the deposit runs
+    /// under commits — the ambient transaction when one flows, otherwise a transaction begun
+    /// and committed by the deposit itself.
+    /// </remarks>
+    ValueTask DepositAsync(Message message, AmanhecerContext context,
+        CancellationToken cancellationToken = default);
 }

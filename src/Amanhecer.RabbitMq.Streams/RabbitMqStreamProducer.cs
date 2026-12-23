@@ -1,13 +1,17 @@
 using System;
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
+using System.Threading;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Extensions;
 using Amanhecer.Abstractions.Messaging;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Stream.Client.AMQP;
 using RabbitMQ.Stream.Client.Reliable;
 
@@ -16,10 +20,33 @@ namespace Amanhecer.RabbitMq.Streams;
 /// <summary>
 /// RabbitMQ Streams implementation of <see cref="IProducer"/> that publishes messages via a <see cref="Producer"/>.
 /// </summary>
+/// <remarks>
+/// The reliable producer buffers and batches sends: <see cref="ProduceAsync"/> returns once the
+/// message is handed to the client, before the broker has acknowledged it. The broker's
+/// acknowledgement (or rejection) arrives later and is surfaced through the
+/// <see cref="IPublishConfirmingProducer"/> events.
+/// </remarks>
 /// <param name="producer">The underlying reliable producer used to send messages.</param>
-public class RabbitMqStreamProducer(Producer producer) : IProducer, IAsyncDisposable
+/// <param name="logger">The logger used to record confirmation diagnostics. Pass
+/// <c>null</c> to disable logging.</param>
+public partial class RabbitMqStreamProducer(Producer producer, ILogger<RabbitMqStreamProducer>? logger = null)
+    : IProducer, IPublishConfirmingProducer, IAsyncDisposable
 {
+    private readonly ILogger<RabbitMqStreamProducer> _logger = logger ?? NullLogger<RabbitMqStreamProducer>.Instance;
+
     private bool _disposed;
+
+    // Messages handed to the producer whose confirmation has not arrived yet, keyed by the
+    // message id: confirmations arrive on the client's confirmation handler carrying the
+    // wire messages, and this map recovers the Amanhecer messages they refer to.
+    private readonly ConcurrentDictionary<string, Message> _inFlight = [];
+
+    /// <inheritdoc/>
+    public event Func<PublishConfirmation, Task>? OnPublishedAsync;
+
+    /// <inheritdoc/>
+    public event Func<PublishConfirmation, Exception?, Task>? OnPublishErrorAsync;
+
     /// <summary>
     /// Counts messages published successfully.
     /// </summary>
@@ -85,11 +112,13 @@ public class RabbitMqStreamProducer(Producer producer) : IProducer, IAsyncDispos
         var duration = Stopwatch.StartNew();
         try
         {
+            // Registered before the send so a fast confirmation cannot race the insert.
+            _inFlight[message.Id] = message;
+
             await producer.Send(ToRabbitMqMessage(message, rabbitMqPublication, context))
                 .ConfigureAwait(context.ContinueOnCapturedContext);
 
             duration.Stop();
-            SuccessCounter.Add(1, metricTags);
             activity?.SetStatus(ActivityStatusCode.Ok);
         }
         catch (Exception e)
@@ -106,6 +135,44 @@ public class RabbitMqStreamProducer(Producer producer) : IProducer, IAsyncDispos
         {
             ProducerDuration.Record(duration.Elapsed.TotalSeconds, metricTags);
             activity?.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Raises the confirmation events for a batch of publish confirmations reported by the
+    /// transport: <see cref="OnPublishedAsync"/> for acknowledged messages,
+    /// <see cref="OnPublishErrorAsync"/> for rejected or timed-out ones. Called by the
+    /// gateway, which owns the client's confirmation handler.
+    /// </summary>
+    /// <param name="confirmation">The confirmation batch reported by the transport.</param>
+    /// <returns>A <see cref="Task"/> that completes when every subscriber has been notified.</returns>
+    internal async Task HandleConfirmationAsync(MessagesConfirmation confirmation)
+    {
+        if (confirmation.Messages == null)
+        {
+            return;
+        }
+
+        foreach (var clientMessage in confirmation.Messages)
+        {
+            var messageId = clientMessage?.Properties?.MessageId as string;
+            if (messageId == null || !_inFlight.TryRemove(messageId, out var message))
+            {
+                continue;
+            }
+
+            if (confirmation.Status == ConfirmationStatus.Confirmed)
+            {
+                SuccessCounter.Add(1, Array.Empty<KeyValuePair<string, object?>>());
+                await OnPublishedAsync.InvokeAllAsync(new PublishConfirmation(message), _logger);
+                continue;
+            }
+
+            FailedCounter.Add(1, Array.Empty<KeyValuePair<string, object?>>());
+            await OnPublishErrorAsync.InvokeAllAsync(new PublishConfirmation(message),
+                new InvalidOperationException(
+                    $"The publish of message '{messageId}' was not confirmed by the broker: {confirmation.Status}."),
+                _logger);
         }
     }
 

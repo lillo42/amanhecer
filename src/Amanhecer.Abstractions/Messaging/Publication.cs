@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Net.Mime;
+using Amanhecer.Abstractions.Messaging.Outboxes;
 
 namespace Amanhecer.Abstractions.Messaging;
 
@@ -58,4 +59,7 @@ public abstract class Publication : IPublication
 
     /// <inheritdoc cref="IPublication.Transformers"/>
     public IReadOnlyList<AmanhecerTransformerOptions> Transformers { get; set; } = [];
+
+    /// <inheritdoc cref="IPublication.Outbox"/>
+    public IOutbox? Outbox { get; set; }
 }

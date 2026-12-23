@@ -666,6 +666,207 @@ public partial class AmanhecerDispatcher(
         await PostCoreAsync(message, context, cancellationToken);
     }
 
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for it,
+    /// using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <typeparam name="T">The type of the message.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    public void Deposit<T>(T message)
+    {
+        Deposit(message, new AmanhecerContext());
+    }
+
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for it,
+    /// using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    public void Deposit(Message message)
+    {
+        Deposit(message, new AmanhecerContext());
+    }
+
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for the
+    /// context's routing key, using the provided context.
+    /// </summary>
+    /// <typeparam name="T">The type of the message.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">The call context (routing key, metadata, executing strategy).</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="message"/> or <paramref name="context"/> is null.</exception>
+    /// <exception cref="PipelineNotFoundException">Thrown when no pipeline is registered for the message's routing key.</exception>
+    /// <exception cref="MultiPipelineFoundException">Thrown when more than one pipeline is registered for the message's routing key.</exception>
+    /// <remarks>
+    /// Like <see cref="Post{T}(T, AmanhecerContext)"/>, the context is cloned before its
+    /// routing key is replaced with the internal deposit routing key; the original routing
+    /// key is stored in the clone's metadata under <see cref="MetadataName.PublicationRoutingKey"/>
+    /// and the caller's context is left untouched.
+    /// </remarks>
+    public void Deposit<T>(T message, AmanhecerContext context)
+    {
+        var response = DepositCoreAsync(message!, context, CancellationToken.None);
+        if (response.IsCompleted)
+        {
+            response.GetAwaiter().GetResult();
+        }
+        else
+        {
+            response.AsTask().GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>
+    /// Deposits a message synchronously into the outbox of the publication registered for the
+    /// context's routing key, using the provided context.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">The call context (routing key, metadata, executing strategy).</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="message"/> or <paramref name="context"/> is null.</exception>
+    /// <exception cref="PipelineNotFoundException">Thrown when no pipeline is registered for the message's routing key.</exception>
+    /// <exception cref="MultiPipelineFoundException">Thrown when more than one pipeline is registered for the message's routing key.</exception>
+    /// <remarks>
+    /// Like <see cref="Post(Message, AmanhecerContext)"/>, the context is cloned before its
+    /// routing key is replaced with the internal deposit routing key; the original routing key
+    /// is stored in the clone's metadata under <see cref="MetadataName.PublicationRoutingKey"/>
+    /// and the caller's context is left untouched.
+    /// </remarks>
+    public void Deposit(Message message, AmanhecerContext context)
+    {
+        var response = DepositCoreAsync(message, context, CancellationToken.None);
+        if (response.IsCompleted)
+        {
+            response.GetAwaiter().GetResult();
+        }
+        else
+        {
+            response.AsTask().GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for it,
+    /// using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <typeparam name="T">The type of the message.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    public async ValueTask DepositAsync<T>(T message, CancellationToken cancellationToken = default)
+    {
+        await DepositAsync(message, new AmanhecerContext(), cancellationToken);
+    }
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for it,
+    /// using a new <see cref="AmanhecerContext"/>.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    public async ValueTask DepositAsync(Message message, CancellationToken cancellationToken = default)
+    {
+        await DepositAsync(message, new AmanhecerContext(), cancellationToken);
+    }
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for the
+    /// context's routing key, using the provided context.
+    /// </summary>
+    /// <typeparam name="T">The type of the message.</typeparam>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">The call context (routing key, metadata, executing strategy).</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="message"/> or <paramref name="context"/> is null.</exception>
+    /// <exception cref="PipelineNotFoundException">Thrown when no pipeline is registered for the message's routing key.</exception>
+    /// <exception cref="MultiPipelineFoundException">Thrown when more than one pipeline is registered for the message's routing key.</exception>
+    /// <remarks>
+    /// Like <see cref="PostAsync{T}(T, AmanhecerContext, CancellationToken)"/>, the context is
+    /// cloned before its routing key is replaced with the internal deposit routing key; the
+    /// original routing key is stored in the clone's metadata under
+    /// <see cref="MetadataName.PublicationRoutingKey"/> and the caller's context is left
+    /// untouched.
+    /// </remarks>
+    public async ValueTask DepositAsync<T>(T message, AmanhecerContext context,
+        CancellationToken cancellationToken = default)
+    {
+        await DepositCoreAsync(message!, context, cancellationToken);
+    }
+
+    /// <summary>
+    /// Deposits a message asynchronously into the outbox of the publication registered for the
+    /// context's routing key, using the provided context.
+    /// </summary>
+    /// <param name="message">The message to deposit.</param>
+    /// <param name="context">The call context (routing key, metadata, executing strategy).</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A <see cref="ValueTask"/> that completes when the message has been deposited.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="message"/> or <paramref name="context"/> is null.</exception>
+    /// <exception cref="PipelineNotFoundException">Thrown when no pipeline is registered for the message's routing key.</exception>
+    /// <exception cref="MultiPipelineFoundException">Thrown when more than one pipeline is registered for the message's routing key.</exception>
+    /// <remarks>
+    /// The message is recorded in the outbox of the publication resolved for its routing key:
+    /// it becomes visible to the outbox publisher only when the transaction the deposit runs
+    /// under commits — the ambient transaction when one flows, otherwise a transaction begun
+    /// and committed by the deposit itself. Like <see cref="PostAsync(Message, AmanhecerContext, CancellationToken)"/>,
+    /// the context is cloned before its routing key is replaced with the internal deposit
+    /// routing key; the original routing key is stored in the clone's metadata under
+    /// <see cref="MetadataName.PublicationRoutingKey"/> and the caller's context is left
+    /// untouched.
+    /// </remarks>
+    public async ValueTask DepositAsync(Message message, AmanhecerContext context,
+        CancellationToken cancellationToken = default)
+    {
+        await DepositCoreAsync(message, context, cancellationToken);
+    }
+
+    private async ValueTask DepositCoreAsync(object message, AmanhecerContext context, CancellationToken cancellationToken)
+    {
+        if (message == null)
+        {
+            throw new ArgumentNullException(nameof(message));
+        }
+
+        if (context == null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
+
+        // The deposit re-routes the context to the internal deposit pipeline; work on a clone
+        // so the caller's context is not mutated and can be reused for further deposits.
+        context = (AmanhecerContext)context.Clone();
+
+        PrepareContext(context, message, cancellationToken);
+        context.Metadata[MetadataName.PublicationRoutingKey] = context.RoutingKey;
+
+        context.RoutingKey = "Amanhecer.Messaging.Deposit";
+        context.Request = message;
+
+        if (message is not Message)
+        {
+            context.Middlewares ??= [];
+            context.Middlewares.Insert(0, new AmanhecerMiddlewareOptions(typeof(EncodeMiddleware), 0, null));
+        }
+
+        var pipelines = factory.Create(context);
+
+        switch (pipelines.Count)
+        {
+            case 0:
+                Logger.NoPipelineFound(logger, context.RoutingKey);
+                throw new PipelineNotFoundException(context.RoutingKey);
+            case > 1:
+                throw new MultiPipelineFoundException(context.RoutingKey);
+            default:
+                context.TelemetryTags.Add(new KeyValuePair<string, object?>("amanhecer.operation", "deposit"));
+                await context.ExecutingStrategy!
+                    .ExecuteAsync(context, pipelines)
+                    .ConfigureAwait(context.ContinueOnCapturedContext);
+                break;
+        }
+    }
+
     private async ValueTask PostCoreAsync(object message, AmanhecerContext context, CancellationToken cancellationToken)
     {
         if (message == null)

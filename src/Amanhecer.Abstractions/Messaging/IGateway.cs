@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Amanhecer.Abstractions.Messaging.Inboxes;
+using Amanhecer.Abstractions.Messaging.Outboxes;
 
 namespace Amanhecer.Abstractions.Messaging;
 
@@ -23,6 +25,26 @@ public interface IGateway
     /// Gets the subscriptions declared on this gateway.
     /// </summary>
     IEnumerable<ISubscription> Subscriptions { get; set; }
+    
+    /// <summary>
+    /// Gets or sets the inbox applied by default to every subscription declared on this
+    /// gateway that does not declare its own.
+    /// </summary>
+    IInbox? Inbox { get; set; }
+
+    /// <summary>
+    /// Gets or sets the name of the inbox registered on the configurator (see
+    /// <c>AddNamedInbox</c>) applied by default to this gateway's subscriptions. The name
+    /// resolves to an <see cref="Inbox"/> when the configuration completes, so
+    /// registration order does not matter.
+    /// </summary>
+    string? InboxName { get; set; }
+
+    /// <summary>
+    /// Gets or sets the outbox applied by default to every publication declared on this
+    /// gateway that does not declare its own.
+    /// </summary>
+    IOutbox? Outbox { get; set; }
 
     /// <summary>
     /// Executes the provisioner of every publication and subscription that declares one,

@@ -11,19 +11,26 @@
     <Project Path="src/Amanhecer.Compression.Snappier/Amanhecer.Compression.Snappier.csproj" />
     <Project Path="src/Amanhecer.Compression.Zstd/Amanhecer.Compression.Zstd.csproj" />
     <Project Path="src/Amanhecer.ConfluentKafka/Amanhecer.ConfluentKafka.csproj" />
+    <Project Path="src/Amanhecer.Db2/Amanhecer.Db2.csproj" />
     <Project Path="src/Amanhecer.Dekaf/Amanhecer.Dekaf.csproj" />
     <Project Path="src/Amanhecer.Extensions.Hosting/Amanhecer.Extensions.Hosting.csproj" />
     <Project Path="src/Amanhecer.Extensions.Resilience/Amanhecer.Extensions.Resilience.csproj" />
     <Project Path="src/Amanhecer.InMemory/Amanhecer.InMemory.csproj" />
+    <Project Path="src/Amanhecer.MySql/Amanhecer.MySql.csproj" />
     <Project Path="src/Amanhecer.OpenTelemetry/Amanhecer.OpenTelemetry.csproj" />
+    <Project Path="src/Amanhecer.Oracle/Amanhecer.Oracle.csproj" />
     <Project Path="src/Amanhecer.Polly/Amanhecer.Polly.csproj" />
+    <Project Path="src/Amanhecer.Postgres/Amanhecer.Postgres.csproj" />
     <Project Path="src/Amanhecer.RabbitMq.Streams/Amanhecer.RabbitMq.Streams.csproj" />
     <Project Path="src/Amanhecer.RabbitMq/Amanhecer.RabbitMq.csproj" />
+    <Project Path="src/Amanhecer.SqlServer/Amanhecer.SqlServer.csproj" />
+    <Project Path="src/Amanhecer.Sqlite/Amanhecer.Sqlite.csproj" />
     <Project Path="src/Amanhecer/Amanhecer.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Amanhecer.Abstractions.Tests/Amanhecer.Abstractions.Tests.csproj" />
     <Project Path="tests/Amanhecer.ConfluentKafka.Tests/Amanhecer.ConfluentKafka.Tests.csproj" />
+    <Project Path="tests/Amanhecer.Db2.Tests/Amanhecer.Db2.Tests.csproj" />
     <Project Path="tests/Amanhecer.Dekaf.Tests/Amanhecer.Dekaf.Tests.csproj" />
     <Project Path="tests/Amanhecer.Messaging.Base.Tests/Amanhecer.Messaging.Base.Tests.csproj" />
     <Project Path="tests/Amanhecer.InMemory.Tests/Amanhecer.InMemory.Tests.csproj" />
@@ -33,7 +40,12 @@
     <Project Path="tests/Amanhecer.RabbitMq.Tests/Amanhecer.RabbitMq.Tests.csproj" />
     <Project Path="tests/Amanhecer.RabbitMq.Streams.Tests/Amanhecer.RabbitMq.Streams.Tests.csproj" />
     <Project Path="tests/Amanhecer.IntegrationTests/Amanhecer.IntegrationTests.csproj" />
+    <Project Path="tests/Amanhecer.MySql.Tests/Amanhecer.MySql.Tests.csproj" />
     <Project Path="tests/Amanhecer.OpenTelemetry.Tests/Amanhecer.OpenTelemetry.Tests.csproj" />
+    <Project Path="tests/Amanhecer.Oracle.Tests/Amanhecer.Oracle.Tests.csproj" />
+    <Project Path="tests/Amanhecer.Postgres.Tests/Amanhecer.Postgres.Tests.csproj" />
+    <Project Path="tests/Amanhecer.SqlServer.Tests/Amanhecer.SqlServer.Tests.csproj" />
+    <Project Path="tests/Amanhecer.Sqlite.Tests/Amanhecer.Sqlite.Tests.csproj" />
     <Project Path="tests/Amanhecer.Tests/Amanhecer.Tests.csproj" />
   </Folder>
 </Solution>

@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
+using Amanhecer.Abstractions.Messaging.Inboxes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -46,6 +47,98 @@ public class AmanhecerConfigurator(IServiceCollection services)
     /// Gets the transformers applied to every encode and decode transformer pipeline.
     /// </summary>
     public List<AmanhecerTransformerOptions> GlobalTransformers { get; } = [];
+
+    /// <summary>
+    /// Gets the named inboxes registered via <see cref="AddNamedInbox"/> that subscription
+    /// and gateway configurators reference through <c>UseInbox(string)</c>.
+    /// </summary>
+    internal Dictionary<string, IInbox> NamedInboxes { get; } = [];
+
+    /// <summary>
+    /// Registers an inbox under a name, so subscription and gateway configurators can
+    /// reference it through <c>UseInbox(string)</c> without sharing an inbox instance
+    /// through application code. Names must be unique; names resolve to their inbox when
+    /// the configuration completes, so registration order relative to the gateways does
+    /// not matter.
+    /// </summary>
+    /// <param name="name">The name the inbox is registered under.</param>
+    /// <param name="inbox">The inbox referenced by name.</param>
+    /// <returns>The current configurator, for chaining.</returns>
+    /// <exception cref="ArgumentException">Thrown when the name is null or empty.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when an inbox with the same name
+    /// is already registered.</exception>
+    public AmanhecerConfigurator AddNamedInbox(string name, IInbox inbox)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            throw new ArgumentException("The inbox name cannot be null or empty.", nameof(name));
+        }
+
+        if (NamedInboxes.ContainsKey(name))
+        {
+            throw new InvalidOperationException(
+                $"An inbox named '{name}' is already registered; inbox names must be unique.");
+        }
+
+        NamedInboxes[name] = inbox ?? throw new ArgumentNullException(nameof(inbox));
+        return this;
+    }
+
+    /// <summary>
+    /// Resolves the inbox names referenced by the gateways to the inboxes registered via
+    /// <see cref="AddNamedInbox"/>. Runs before the gateways' inboxes propagate to their
+    /// subscriptions, so a gateway-level named inbox flows to the subscriptions that do
+    /// not declare an inbox of their own.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Thrown when a referenced name is not
+    /// registered.</exception>
+    internal void ResolveGatewayNamedInboxes()
+    {
+        foreach (var gateway in Gateways)
+        {
+            if (gateway.InboxName is { Length: > 0 } gatewayInboxName)
+            {
+                gateway.Inbox = ResolveNamedInbox(gatewayInboxName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resolves the inbox names referenced by the subscriptions to the inboxes registered
+    /// via <see cref="AddNamedInbox"/>. Runs after the gateways' inboxes have propagated to
+    /// their subscriptions, so a subscription's explicit named reference wins over its
+    /// gateway's default.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Thrown when a referenced name is not
+    /// registered.</exception>
+    internal void ResolveSubscriptionNamedInboxes()
+    {
+        foreach (var gateway in Gateways)
+        {
+            foreach (var subscription in gateway.Subscriptions)
+            {
+                if (subscription.InboxName is { Length: > 0 } subscriptionInboxName)
+                {
+                    subscription.Inbox = ResolveNamedInbox(subscriptionInboxName);
+                }
+            }
+        }
+    }
+
+    private IInbox ResolveNamedInbox(string name)
+    {
+        if (NamedInboxes.TryGetValue(name, out var inbox))
+        {
+            return inbox;
+        }
+
+        var registered = NamedInboxes.Count == 0
+            ? "none"
+            : string.Join(", ", NamedInboxes.Keys.Select(registeredName => $"'{registeredName}'"));
+
+        throw new InvalidOperationException(
+            $"No inbox named '{name}' is registered. Registered inboxes: {registered}.");
+    }
 
 
     /// <summary>

@@ -95,6 +95,15 @@ configured gateway (and therefore the same host process) to exchange messages.
 
 Unlike broker transports, ack/nack are local channel semantics in this transport.
 
+## In-memory stores
+
+`UseInMemoryInbox()` adds deduplication and `InMemoryOutbox` adds outgoing persistence within
+the process. Their transactions stage inserts until commit. Outbox entries cannot be claimed
+before commit, and competing inbox or deposit transactions wait for the owner to commit or
+roll back. Retention cleanup and the optional entry limit apply only to committed entries.
+All in-memory state is discarded when the process ends. See [Inbox](inbox.md) and
+[Outbox](outbox.md).
+
 ## Message mappers and transformers
 
 Publications and subscriptions without an explicit `MessageMapper<T>()` fall back to the JSON

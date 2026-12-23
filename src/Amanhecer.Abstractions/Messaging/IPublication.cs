@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Net.Mime;
+using Amanhecer.Abstractions.Messaging.Outboxes;
 
 namespace Amanhecer.Abstractions.Messaging;
 
@@ -97,5 +98,11 @@ public interface IPublication
     /// Gets the encode transformers applied to messages published through this publication,
     /// on top of any globally registered transformers.
     /// </summary>
-    IReadOnlyList<AmanhecerTransformerOptions> Transformers { get; }
+    IReadOnlyList<AmanhecerTransformerOptions> Transformers { get; set; }
+    
+    /// <summary>
+    /// Gets or sets the outbox used to record messages published through this
+    /// publication within the current transaction.
+    /// </summary>
+    IOutbox? Outbox { get; set; }
 }

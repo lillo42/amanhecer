@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
+using Amanhecer.Abstractions.Messaging.Transactions;
 using Amanhecer.Configurator;
 using Amanhecer.ExecutingStrategies;
 using Amanhecer.Messaging;
@@ -54,12 +55,15 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IMessagePumpFactory, AmanhecerMessagePumpFactory>();
         services.TryAddTransient<EncodeMiddleware>();
         services.TryAddTransient<DecodeMiddleware>();
-        services.TryAddTransient<JsonMessageMapper>();
+        services.TryAddSingleton<InboxMiddleware>();
+        services.TryAddSingleton<JsonMessageMapper>();
+        services.TryAddSingleton<ITransactionAccessor, AmanhecerTransactionAccessor>();
 
         var cfg = new AmanhecerConfigurator(services);
         configure?.Invoke(cfg);
 
         cfg.AddRoutingKey("Amanhecer.Messaging.Post", routing => routing.UseHandler<PostMessageHandler>());
+        cfg.AddRoutingKey("Amanhecer.Messaging.Deposit", routing => routing.UseHandler<DepositMessageHandler>());
 
         // Publication routing keys resolve the producer and the publication, so duplicates
         // across gateways would make the finders ambiguous.
@@ -123,6 +127,27 @@ public static class ServiceCollectionExtensions
                 subscription.MessageMapperType,
                 subscription.Transformers);
         }
+
+        // Named inboxes resolve after the whole graph is configured, so registration order
+        // in the configurator does not matter. Gateway names resolve first, so they flow to
+        // the subscriptions that declare no inbox of their own; subscription names resolve
+        // last, so a subscription's explicit named reference wins over its gateway default.
+        cfg.ResolveGatewayNamedInboxes();
+
+        foreach (var gateway in cfg.Gateways)
+        {
+            foreach (var publication in gateway.Publications)
+            {
+                publication.Outbox ??= gateway.Outbox;
+            }
+
+            foreach (var subscription in gateway.Subscriptions)
+            {
+                subscription.Inbox ??= gateway.Inbox;
+            }
+        }
+
+        cfg.ResolveSubscriptionNamedInboxes();
 
         // Explicitly named pipelines that belong to no publication or subscription still
         // get the global transformers.

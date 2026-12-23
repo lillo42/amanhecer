@@ -9,7 +9,7 @@ public static class MetadataName
     /// The name of the metadata entry holding the messaging gateway the message flows through.
     /// </summary>
     public const string MessagingGateway = "Amanhecer.Messaging.Gateway";
-    
+
     /// <summary>
     /// The name of the metadata entry holding the <see cref="Messaging.IPublication"/> the
     /// message is published for.
@@ -26,7 +26,22 @@ public static class MetadataName
     /// to map the published message.
     /// </summary>
     public const string PublicationMessageMapper = "Amanhecer.Messaging.Publication.MessageMapper";
-    
+
+    /// <summary>
+    /// The name of the metadata entry holding the identifier of the claimed outbox entry.
+    /// </summary>
+    public const string OutboxEntryId = "Amanhecer.Messaging.Outbox.EntryId";
+
+    /// <summary>
+    /// The name of the metadata entry holding the current claim attempt of an outbox entry.
+    /// </summary>
+    public const string OutboxEntryAttempts = "Amanhecer.Messaging.Outbox.Attempts";
+
+    /// <summary>
+    /// The name of the metadata entry holding the token that fences an outbox claim.
+    /// </summary>
+    public const string OutboxClaimToken = "Amanhecer.Messaging.Outbox.ClaimToken";
+
     /// <summary>
     /// The name of the metadata entry holding the <see cref="Messaging.ISubscription"/> the
     /// message was consumed from.

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>$(AmanhecerCoreTargetFrameworks)</TargetFrameworks>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>false</IsAotCompatible>
+    <Description>Db2 LUW inbox and outbox stores for Amanhecer, using IBM Data Server Provider for .NET.</Description>
+    <PackageTags>mediator;cqrs;messaging;dispatcher;db2;ibm;database;inbox;outbox;cloudevents;middleware;pipeline</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Amanhecer\Amanhecer.csproj" />
+    <PackageReference Include="Net.IBM.Data.Db2" Condition="'$(OS)' == 'Windows_NT'" />
+    <PackageReference Include="Net.IBM.Data.Db2-lnx" Condition="'$(OS)' != 'Windows_NT'" />
+  </ItemGroup>
+</Project>

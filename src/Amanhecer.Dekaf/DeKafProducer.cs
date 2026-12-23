@@ -5,6 +5,8 @@ using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
 using Dekaf.Producer;
 using Dekaf.Serialization;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Amanhecer.Dekaf;
 
@@ -13,8 +15,19 @@ namespace Amanhecer.Dekaf;
 /// producer client.
 /// </summary>
 /// <param name="producer">The producer client shared by the publications of a gateway.</param>
-public class DeKafProducer(IKafkaProducer<string, byte[]> producer) : IProducer, IAsyncDisposable
+/// <param name="logger">The logger used to record confirmation diagnostics. Pass <c>null</c>
+/// to disable logging.</param>
+public class DeKafProducer(IKafkaProducer<string, byte[]> producer, ILogger<DeKafProducer>? logger = null)
+    : IProducer, IPublishConfirmingProducer, IAsyncDisposable
 {
+    private readonly ILogger<DeKafProducer> _logger = logger ?? NullLogger<DeKafProducer>.Instance;
+
+    /// <inheritdoc />
+    public event Func<PublishConfirmation, Task>? OnPublishedAsync;
+
+    /// <inheritdoc />
+    public event Func<PublishConfirmation, Exception?, Task>? OnPublishErrorAsync;
+
     /// <inheritdoc/>
     public async ValueTask ProduceAsync(Message message, IPublication publication, AmanhecerContext context)
     {
@@ -29,13 +42,32 @@ public class DeKafProducer(IKafkaProducer<string, byte[]> producer) : IProducer,
         await producer.InitializeAsync().ConfigureAwait(context.ContinueOnCapturedContext);
         if (dekafPublication.WaitForConfirmation)
         {
-            // Await the delivery result: broker errors surface as publish exceptions and the
-            // task only completes once the record is acknowledged.
+            // Awaited mode: the delivery result IS the confirmation, so it is raised inline
+            // before returning. A rejected record throws instead — the caller sees the error
+            // directly and no confirmation event is raised for it.
             await producer.ProduceAsync(producerMessage).ConfigureAwait(context.ContinueOnCapturedContext);
+            await OnPublishedAsync.InvokeAllAsync(new PublishConfirmation(message), _logger);
             return;
         }
 
-        await producer.FireAsync(producerMessage).ConfigureAwait(context.ContinueOnCapturedContext);
+        // Fire-and-forget: the delivery report arrives later and raises the confirmation
+        // events. The raise runs on the thread pool so the client's delivery worker is
+        // never blocked by subscriber handlers.
+        await producer.FireAsync(producerMessage, (record, exception) =>
+        {
+            _ = Task.Run(() => RaiseDeliveryReportAsync(message, exception));
+        }).ConfigureAwait(context.ContinueOnCapturedContext);
+    }
+
+    private async Task RaiseDeliveryReportAsync(Message message, Exception? exception)
+    {
+        if (exception != null)
+        {
+            await OnPublishErrorAsync.InvokeAllAsync(new PublishConfirmation(message), exception, _logger);
+            return;
+        }
+
+        await OnPublishedAsync.InvokeAllAsync(new PublishConfirmation(message), _logger);
     }
 
     private static void InjectCloudEventHeaders(Message message)

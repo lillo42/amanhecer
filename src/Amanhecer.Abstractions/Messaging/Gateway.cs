@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Amanhecer.Abstractions.Messaging.Inboxes;
+using Amanhecer.Abstractions.Messaging.Outboxes;
 
 namespace Amanhecer.Abstractions.Messaging;
 
@@ -29,6 +31,20 @@ public abstract class Gateway<TPublication, TSubscription> : IGateway
     /// </summary>
     public List<TSubscription> Subscriptions { get; set; } = [];
 
+    /// <summary>
+    /// Gets or sets the inbox applied by default to every subscription declared on this
+    /// gateway that does not declare its own.
+    /// </summary>
+    public IInbox? Inbox { get; set; }
+
+    /// <inheritdoc cref="IGateway.InboxName"/>
+    public string? InboxName { get; set; }
+
+    /// <summary>
+    /// Gets or sets the outbox applied by default to every publication declared on this
+    /// gateway that does not declare its own.
+    /// </summary>
+    public IOutbox? Outbox { get; set; }
 
     IEnumerable<IPublication> IGateway.Publications
     {
@@ -45,11 +61,19 @@ public abstract class Gateway<TPublication, TSubscription> : IGateway
     /// <summary>
     /// Executes the provisioner of every publication and subscription that declares one,
     /// so the transport resources (exchanges, queues, bindings, ...) exist before the
-    /// gateway is used.
+    /// gateway is used. The inbox and outbox stores that can provision themselves (see
+    /// <see cref="IProvisionableStore"/>) are prepared first, according to the strategy
+    /// their configuration declares — the same store instance attached to the gateway and
+    /// its publications or subscriptions is provisioned once.
     /// </summary>
     /// <returns>A <see cref="ValueTask"/> that completes when all provisioners have run.</returns>
     public virtual async ValueTask ProvisionerAsync()
     {
+        var provisionedStores = new List<IProvisionableStore>();
+
+        await ProvisionStoreAsync(Outbox as IProvisionableStore, provisionedStores);
+        await ProvisionStoreAsync(Inbox as IProvisionableStore, provisionedStores);
+
         foreach (var publication in Publications)
         {
             if (publication.Provisioner != null)
@@ -58,6 +82,8 @@ public abstract class Gateway<TPublication, TSubscription> : IGateway
                     .Provisioner
                     .ExecuteAsync(this, publication);
             }
+
+            await ProvisionStoreAsync(publication.Outbox as IProvisionableStore, provisionedStores);
         }
 
         foreach (var subscription in Subscriptions)
@@ -68,7 +94,24 @@ public abstract class Gateway<TPublication, TSubscription> : IGateway
                     .Provisioner
                     .ExecuteAsync(this, subscription);
             }
+
+            await ProvisionStoreAsync(subscription.Inbox as IProvisionableStore, provisionedStores);
         }
+    }
+
+    // Prepares a store once per gateway provisioning: the same store instance attached to
+    // the gateway and to its publications or subscriptions is provisioned the first time
+    // it is seen only. Stores that cannot provision themselves are skipped — they are
+    // assumed to be prepared by whoever attached them.
+    private static async ValueTask ProvisionStoreAsync(IProvisionableStore? store, List<IProvisionableStore> provisionedStores)
+    {
+        if (store == null || provisionedStores.Contains(store))
+        {
+            return;
+        }
+
+        provisionedStores.Add(store);
+        await store.ProvisionAsync();
     }
 
     /// <summary>

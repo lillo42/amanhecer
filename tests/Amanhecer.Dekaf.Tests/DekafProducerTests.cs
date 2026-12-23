@@ -87,7 +87,8 @@ public class DekafProducerTests
         await producer.ProduceAsync(message, publication, new AmanhecerContext());
 
         await kafkaProducer.Received(1).FireAsync(
-            Arg.Is<ProducerMessage<string, byte[]>>(m => MessageIsMapped(m, message)));
+            Arg.Is<ProducerMessage<string, byte[]>>(m => MessageIsMapped(m, message)),
+            Arg.Any<Action<RecordMetadata, Exception?>>());
     }
 
     [Test]
@@ -111,7 +112,8 @@ public class DekafProducerTests
         await producer.ProduceAsync(message, publication, new AmanhecerContext());
 
         await kafkaProducer.Received(1).FireAsync(
-            Arg.Is<ProducerMessage<string, byte[]>>(m => TypedHeadersAreEncoded(m)));
+            Arg.Is<ProducerMessage<string, byte[]>>(m => TypedHeadersAreEncoded(m)),
+            Arg.Any<Action<RecordMetadata, Exception?>>());
     }
 
     [Test]
@@ -130,7 +132,8 @@ public class DekafProducerTests
         await producer.ProduceAsync(message, publication, new AmanhecerContext());
 
         await kafkaProducer.Received(1).FireAsync(
-            Arg.Is<ProducerMessage<string, byte[]>>(m => HasCloudEventHeaders(m, message)));
+            Arg.Is<ProducerMessage<string, byte[]>>(m => HasCloudEventHeaders(m, message)),
+            Arg.Any<Action<RecordMetadata, Exception?>>());
     }
 
     [Test]
@@ -148,7 +151,8 @@ public class DekafProducerTests
         await producer.ProduceAsync(message, publication, new AmanhecerContext());
 
         await kafkaProducer.Received(1).FireAsync(
-            Arg.Is<ProducerMessage<string, byte[]>>(m => GetHeader(m.Headers, "Content-Encoding") == "br"));
+            Arg.Is<ProducerMessage<string, byte[]>>(m => GetHeader(m.Headers, "Content-Encoding") == "br"),
+            Arg.Any<Action<RecordMetadata, Exception?>>());
     }
 
     [Test]

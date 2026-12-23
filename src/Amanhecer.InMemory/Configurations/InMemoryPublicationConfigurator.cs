@@ -6,6 +6,7 @@ using System.Net.Mime;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
+using Amanhecer.Abstractions.Messaging.Outboxes;
 using Amanhecer.InMemory.Provisioners;
 using Amanhecer.Messaging.Transformers;
 
@@ -15,7 +16,7 @@ namespace Amanhecer.InMemory.Configurations;
 /// Configures an in-memory publication: the routing key used to resolve it, the target queue,
 /// the message mapper, and default message attributes.
 /// </summary>
-public class InMemoryPublicationConfigurator
+public class InMemoryPublicationConfigurator : IOutboxConfigurator
 {
     private string? _name;
 
@@ -351,6 +352,23 @@ public class InMemoryPublicationConfigurator
         return this;
     }
 
+    private IOutbox? _outbox;
+
+    /// <summary>
+    /// Attaches an outbox to the publication, making the published message durable by
+    /// recording it before it is dispatched. When no outbox is set here, the gateway's
+    /// outbox applies.
+    /// </summary>
+    /// <param name="outbox">The outbox published messages are recorded in.</param>
+    /// <returns>The configurator instance for method chaining.</returns>
+    public InMemoryPublicationConfigurator UseOutbox(IOutbox outbox)
+    {
+        _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
+        return this;
+    }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
+
     internal InMemoryPublication ToPublication()
     {
         if (string.IsNullOrEmpty(_routingKey))
@@ -386,7 +404,8 @@ public class InMemoryPublicationConfigurator
             DefaultReplyTo = _defaultReplyTo,
             DefaultHeaders = _defaultHeaders,
             AdditionalCloudEvents = _additionalCloudEvents,
-            CloudEventType = _cloudEventType ?? Abstractions.Messaging.CloudEventType.Binary
+            CloudEventType = _cloudEventType ?? Abstractions.Messaging.CloudEventType.Binary,
+            Outbox = _outbox
         };
     }
 

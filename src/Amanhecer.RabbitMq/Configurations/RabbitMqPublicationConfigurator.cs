@@ -6,6 +6,7 @@ using System.Net.Mime;
 using System.Threading.Tasks;
 using Amanhecer.Abstractions;
 using Amanhecer.Abstractions.Messaging;
+using Amanhecer.Abstractions.Messaging.Outboxes;
 using Amanhecer.Messaging.Transformers;
 using Amanhecer.RabbitMq.Provisioners;
 using RabbitMQ.Client;
@@ -17,7 +18,7 @@ namespace Amanhecer.RabbitMq.Configurations;
 /// with, the message mapper used to build them, and the default message attributes applied
 /// to them.
 /// </summary>
-public class RabbitMqPublicationConfigurator
+public class RabbitMqPublicationConfigurator : IOutboxConfigurator
 {
     private string? _name;
 
@@ -401,6 +402,23 @@ public class RabbitMqPublicationConfigurator
         return this;
     }
 
+    private IOutbox? _outbox;
+
+    /// <summary>
+    /// Attaches an outbox to the publication, making the published message durable by
+    /// recording it before it is dispatched. When no outbox is set here, the gateway's
+    /// outbox applies.
+    /// </summary>
+    /// <param name="outbox">The outbox published messages are recorded in.</param>
+    /// <returns>The configurator instance for method chaining.</returns>
+    public RabbitMqPublicationConfigurator UseOutbox(IOutbox outbox)
+    {
+        _outbox = outbox ?? throw new ArgumentNullException(nameof(outbox));
+        return this;
+    }
+
+    void IOutboxConfigurator.UseOutbox(IOutbox outbox) => UseOutbox(outbox);
+
     internal RabbitMqPublication ToPublication()
     {
         if (string.IsNullOrEmpty(_routingKey))
@@ -462,7 +480,8 @@ public class RabbitMqPublicationConfigurator
             CloudEventType = _cloudEventType ?? Abstractions.Messaging.CloudEventType.Binary,
             Name = _name ?? Uuid.NewGuid().ToString(),
             DefaultContentType = _defaultContentType ?? new ContentType("text/plain"),
-            DefaultSource = _defaultSource
+            DefaultSource = _defaultSource,
+            Outbox = _outbox
         };
     }
 

@@ -1,0 +1,22 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>$(AmanhecerTargetFrameworks)</TargetFrameworks>
+        <IsPackable>true</IsPackable>
+        <Description>PostgreSQL support for Amanhecer: transactional deduplication inboxes and at-least-once outbox publishing using Npgsql.</Description>
+        <PackageTags>mediator;cqrs;messaging;dispatcher;postgres;npgsql;database;inbox;outbox;cloudevents;middleware;pipeline</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Amanhecer\Amanhecer.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Npgsql"/>
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net462'">
+        <PackageReference Include="System.Text.Json"/>
+    </ItemGroup>
+
+</Project>

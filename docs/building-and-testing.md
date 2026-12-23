@@ -141,7 +141,9 @@ The test defaults match the compose files. Override them with
 `AMANHECER_MYSQL_CONNECTION_STRING`, `AMANHECER_SQLSERVER_CONNECTION_STRING`,
 `AMANHECER_ORACLE_CONNECTION_STRING` or `AMANHECER_DB2_CONNECTION_STRING`.
 Oracle and Db2 can take several minutes to become healthy. Db2 requires a 64-bit Windows or
-Linux IBM driver; the project selects the driver for the build host.
+Linux IBM driver; the project selects the driver for the build host. On Linux, install `libxml2`.
+The test output contains the native driver under `clidriver`; set `DB2_CLI_DRIVER_INSTALL_PATH`
+to that directory and add its `lib` subdirectory to `LD_LIBRARY_PATH`, as shown in the GitHub Db2 job.
 
 SQLite tests use an isolated temporary database per fixture and need no service:
 

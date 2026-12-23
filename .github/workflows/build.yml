@@ -221,7 +221,7 @@ jobs:
 
   db2:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       db2:
         image: icr.io/db2_community/db2:11.5.9.0
@@ -242,10 +242,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
+      - name: Install Db2 native dependencies
+        run: sudo apt-get update && sudo apt-get install --yes libxml2
       - run: dotnet restore Amanhecer.slnx
       - name: Test Db2
         env:
           AMANHECER_DB2_CONNECTION_STRING: "Server=localhost:50000;Database=AMANHEC;User ID=db2inst1;Password=db2-password"
+          DB2_CLI_DRIVER_INSTALL_PATH: "${{ github.workspace }}/tests/Amanhecer.Db2.Tests/bin/Release/net11.0/clidriver"
+          LD_LIBRARY_PATH: "${{ github.workspace }}/tests/Amanhecer.Db2.Tests/bin/Release/net11.0/clidriver/lib"
         run: dotnet test tests/Amanhecer.Db2.Tests/Amanhecer.Db2.Tests.csproj --configuration Release
 
   kafka:

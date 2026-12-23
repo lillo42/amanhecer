@@ -9,7 +9,7 @@ services.AddAmanhecer(a => a
         .UseOracleInbox(connectionString))));
 ```
 
-The default schema is the connected user. Custom schemas must already exist; provisioning creates tables and indexes but does not create database users. Claims use `FOR UPDATE SKIP LOCKED` and an update in the same transaction. GUIDs use `RAW(16)`, JSON uses `CLOB`, and timestamps use `TIMESTAMP(6) WITH TIME ZONE`. Message IDs and subscription/publication names are limited to 200 characters; routing keys to 512. Oracle 19c+ is supported.
+The default schema is the connected user. Custom schemas must already exist; provisioning creates tables and indexes but does not create database users. Claims atomically update an eligible batch with a unique fencing token and read that batch back in the same transaction. GUIDs use `RAW(16)`, JSON uses `CLOB`, and timestamps use `TIMESTAMP(6) WITH TIME ZONE`. Message IDs and subscription/publication names are limited to 200 characters; routing keys to 512. Oracle 19c+ is supported.
 
 Modern .NET targets use Oracle.ManagedDataAccess.Core; `net462` uses a compatible Oracle.ManagedDataAccess release.
 

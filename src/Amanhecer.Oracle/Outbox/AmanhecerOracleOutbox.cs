@@ -71,8 +71,7 @@ public class AmanhecerOracleOutbox(AmanhecerOracleOutboxConfiguration configurat
     {
         var command = CreateOracleCommand(transaction);
         AddId(command, "ClaimToken", claimToken);
-        command.Parameters.Add(new OracleParameter("Now", OracleDbType.TimeStampTZ) { Value = now });
-        command.CommandText = string.Format(SelectCandidates, GetTable());
+        command.CommandText = string.Format(SelectClaimed, GetTable());
         return command;
     }
 
@@ -81,31 +80,6 @@ public class AmanhecerOracleOutbox(AmanhecerOracleOutboxConfiguration configurat
         IRdsTransaction transaction, Guid claimToken, DateTimeOffset now,
         DateTimeOffset invisibleUntil, int batchSize, CancellationToken cancellationToken)
     {
-        IReadOnlyCollection<OutboxEntry> entries;
-#if NETFRAMEWORK
-        using (var command = CreateClaimCommand(transaction, claimToken, now, invisibleUntil, batchSize))
-#else
-        await using (var command = CreateClaimCommand(transaction, claimToken, now, invisibleUntil, batchSize))
-#endif
-        {
-            command.CommandTimeout = Configuration.CommandTimeout;
-            command.Transaction = (OracleTransaction?)transaction.Transaction;
-            var claimed = new List<OutboxEntry>();
-#if NETFRAMEWORK
-            using var reader = await command.ExecuteReaderAsync(cancellationToken);
-#else
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-#endif
-            while (claimed.Count < batchSize && await reader.ReadAsync(cancellationToken))
-            {
-                claimed.Add(ReadOutboxEntry(reader));
-            }
-            entries = claimed;
-        }
-        if (entries.Count == 0)
-        {
-            return entries;
-        }
 #if NETFRAMEWORK
         using var update = CreateOracleCommand(transaction);
 #else
@@ -113,19 +87,24 @@ public class AmanhecerOracleOutbox(AmanhecerOracleOutboxConfiguration configurat
 #endif
         update.Transaction = (OracleTransaction?)transaction.Transaction;
         update.CommandTimeout = Configuration.CommandTimeout;
-        var names = new List<string>(entries.Count);
-        var index = 0;
-        foreach (var entry in entries)
-        {
-            var name = "Id" + index++;
-            names.Add(":" + name);
-            AddId(update, name, entry.Id);
-        }
         AddId(update, "ClaimToken", claimToken);
+        update.Parameters.Add(new OracleParameter("Now", OracleDbType.TimeStampTZ) { Value = now });
         update.Parameters.Add(new OracleParameter("InvisibleUntil", OracleDbType.TimeStampTZ) { Value = invisibleUntil });
-        update.CommandText = string.Format(UpdateClaims, GetTable(), string.Join(",", names));
-        await update.ExecuteNonQueryAsync(cancellationToken);
-        return entries;
+        update.Parameters.Add(new OracleParameter("BatchSize", OracleDbType.Int32) { Value = batchSize });
+        update.CommandText = string.Format(UpdateCandidates, GetTable());
+        if (await update.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            return Array.Empty<OutboxEntry>();
+        }
+
+#if NETFRAMEWORK
+        using var command = CreateClaimCommand(transaction, claimToken, now, invisibleUntil, batchSize);
+#else
+        await using var command = CreateClaimCommand(transaction, claimToken, now, invisibleUntil, batchSize);
+#endif
+        command.CommandTimeout = Configuration.CommandTimeout;
+        command.Transaction = (OracleTransaction?)transaction.Transaction;
+        return await ExecuteClaimCommandAsync(command, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -237,20 +216,20 @@ public class AmanhecerOracleOutbox(AmanhecerOracleOutboxConfiguration configurat
             VALUES (src.id, src.message_id, src.publication_name, src.routing_key, src.inserted_at, src.payload)
         """;
 
-    private const string SelectCandidates =
-        """
-        SELECT id, publication_name, attempts + 1 AS attempts, payload, routing_key,
-            :ClaimToken AS claim_token FROM {0}
-        WHERE published_at IS NULL AND failed_at IS NULL
-            AND (visible_timeout IS NULL OR visible_timeout <= :Now)
-        ORDER BY inserted_at, id
-        FOR UPDATE SKIP LOCKED
-        """;
-
-    private const string UpdateClaims =
+    private const string UpdateCandidates =
         """
         UPDATE {0} SET visible_timeout = :InvisibleUntil, claim_token = :ClaimToken,
-            attempts = attempts + 1 WHERE id IN ({1})
+            attempts = attempts + 1
+        WHERE published_at IS NULL AND failed_at IS NULL
+            AND (visible_timeout IS NULL OR visible_timeout <= :Now)
+            AND ROWNUM <= :BatchSize
+        """;
+
+    private const string SelectClaimed =
+        """
+        SELECT id, publication_name, attempts, payload, routing_key, claim_token FROM {0}
+        WHERE claim_token = :ClaimToken
+        ORDER BY inserted_at, id
         """;
 
     private const string MarkPublished =

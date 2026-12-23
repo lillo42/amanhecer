@@ -12,7 +12,7 @@ namespace Amanhecer.Db2.Tests.Inbox;
 
 internal sealed class Db2InboxFixture : InboxTestFixture<AmanhecerDb2Inbox>
 {
-    public static readonly string ConnectionString = Environment.GetEnvironmentVariable("AMANHEC_DB2_CONNECTION_STRING")
+    public static readonly string ConnectionString = Environment.GetEnvironmentVariable("AMANHECER_DB2_CONNECTION_STRING")
         ?? "Server=localhost:50000;Database=AMANHEC;User ID=db2inst1;Password=db2-password";
     private readonly DB2Connection _connection;
     private readonly string _tableName;
